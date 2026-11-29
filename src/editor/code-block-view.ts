@@ -40,6 +40,7 @@ import {
   subscribeMarkmapTheme,
 } from "./markmap-renderer";
 import { preserveMermaidVennTitleInSvg } from "./mermaid-export";
+import { MENU_PRESERVE_EDITING_ATTRIBUTE } from "./menu-preserve";
 import { applySourceEnter, applySourceTab } from "./source-tab";
 import {
   getCodeBlockLineWrap,
@@ -445,6 +446,12 @@ class PersistentCodeMirrorBlock extends CodeMirrorBlock {
     if (!this.diagramSourceOpen) return;
     const target = event.target;
     if (target instanceof Node && this.dom.contains(target)) return;
+    if (
+      target instanceof Element &&
+      target.closest(`[${MENU_PRESERVE_EDITING_ATTRIBUTE}]`)
+    ) {
+      return;
+    }
     this.setDiagramSourceOpen(false);
   };
 

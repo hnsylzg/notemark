@@ -1,4 +1,5 @@
 import { editorViewCtx } from "@milkdown/kit/core";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { describe, expect, it, vi } from "vitest";
 import { createEditor, getMarkdown, setMarkdown } from "./index";
@@ -18,6 +19,102 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("format menu with the application schema", () => {
+  it.each([
+    ["unordered", "- one\n- two", "- one\n- two"],
+    ["ordered", "1. one\n2. two", "1. one\n2. two"],
+    [
+      "ordered with a custom start",
+      "3. three\n4. four",
+      "3. three\n4. four",
+    ],
+  ])(
+    "copies a multi-line %s list selection without separator lines",
+    async (_kind, markdown, expected) => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", {
+        clipboard: { writeText },
+        userAgent: "",
+      });
+      const root = document.createElement("div");
+      root.className = "milkdown";
+      document.body.appendChild(root);
+      const editor = createEditor(root);
+
+      try {
+        await editor.create();
+        setMarkdown(editor, markdown);
+        const view = editor.action((ctx) =>
+          ctx.get(editorViewCtx)
+        ) as EditorView;
+        const paragraphs: Array<{ pos: number; size: number }> = [];
+        view.state.doc.descendants((node, pos) => {
+          if (node.type.name === "paragraph") {
+            paragraphs.push({ pos, size: node.content.size });
+          }
+          return true;
+        });
+        expect(paragraphs).toHaveLength(2);
+        const from = paragraphs[0].pos + 1;
+        const to = paragraphs[1].pos + 1 + paragraphs[1].size;
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, from, to)
+          )
+        );
+        vi.spyOn(view, "posAtCoords").mockReturnValue({
+          pos: from,
+          inside: -1,
+        });
+        const paragraph = root.querySelector("p")!;
+        paragraph.dispatchEvent(
+          new MouseEvent("mousedown", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            buttons: 2,
+            clientX: 10,
+            clientY: 10,
+          })
+        );
+        paragraph.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: 10,
+            clientY: 10,
+          })
+        );
+
+        const copy = Array.from(
+          document.querySelectorAll<HTMLButtonElement>(
+            ".mt-context-menu__item"
+          )
+        ).find(
+          (button) =>
+            button.getAttribute("aria-label") ===
+            "复制 Markdown 源码"
+        );
+        expect(copy).not.toBeUndefined();
+        copy!.click();
+        await vi.waitFor(() =>
+          expect(writeText).toHaveBeenCalled()
+        );
+        expect(writeText.mock.calls[0][0]).toBe(expected);
+      } finally {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+          })
+        );
+        vi.unstubAllGlobals();
+        await editor.destroy();
+        root.remove();
+      }
+    }
+  );
+
   it.each([
     ["**图片：**", "strong", "图片："],
     ["*图片：*", "em", "图片："],

@@ -1243,6 +1243,56 @@ export function autoFormatInlineMarkdown(
   return changed ? tr : null;
 }
 
+function activateMarkFromMouse(
+  view: EditorView,
+  pos: number,
+  event: MouseEvent
+): boolean {
+  if (event.button !== 0) return false;
+  const target = event.target;
+  if (
+    !(target instanceof Element) ||
+    !(
+      target === view.dom ||
+      target.closest(SOURCE_TEXTBLOCK_SELECTOR)
+    ) ||
+    target.closest(NON_MARK_INLINE_SELECTOR)
+  ) {
+    return false;
+  }
+  const active = markSourceKey.getState(view.state);
+  if (active) {
+    if (
+      active.markName === "link" &&
+      clickedMark(event.target as Element | null)?.markName === "link"
+    ) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
+  const mark = clickedMark(event.target as Element | null);
+  if (!mark) return activateMarkAtPosition(view, pos);
+  try {
+    const from = view.posAtDOM(mark.element, 0, 1);
+    const to = view.posAtDOM(
+      mark.element,
+      mark.element.childNodes.length,
+      -1
+    );
+    return activateMarkRange(
+      view,
+      mark.markName,
+      from,
+      to,
+      pos
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
   let pendingAutoFormat: {
     blockPos: number;
@@ -1269,6 +1319,12 @@ export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
             pendingAutoFormat = null;
             editorView.dispatch(tr);
           }
+          return;
+        }
+        if (
+          event.type === "click" &&
+          !editorView.state.selection.empty
+        ) {
           return;
         }
         const blockElement = sourceSessionBlockElement(
@@ -1311,7 +1367,7 @@ export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
             left: pointer.clientX,
             top: pointer.clientY,
           });
-          if (hit && hit.pos >= session.from && hit.pos < session.to) {
+          if (hit && hit.pos >= session.from && hit.pos <= session.to) {
             return;
           }
         }
@@ -1636,6 +1692,18 @@ export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
         return false;
       },
       handleDOMEvents: {
+        mousedown(view, event) {
+          if (event.button !== 0) return false;
+          const pos = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })?.pos;
+          if (pos == null || !activateMarkFromMouse(view, pos, event)) {
+            return false;
+          }
+          event.preventDefault();
+          return true;
+        },
         keyup(view, event) {
           if (
             !pendingVerticalExit ||
@@ -1667,49 +1735,7 @@ export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
         },
       },
       handleClick(view, pos, event) {
-        if (event.button !== 0) return false;
-        const target = event.target;
-        if (
-          !(target instanceof Element) ||
-          !(
-            target === view.dom ||
-            target.closest(SOURCE_TEXTBLOCK_SELECTOR)
-          ) ||
-          target.closest(NON_MARK_INLINE_SELECTOR)
-        ) {
-          return false;
-        }
-        const active = markSourceKey.getState(view.state);
-        if (active) {
-          if (
-            active.markName === "link" &&
-            clickedMark(event.target as Element | null)?.markName === "link"
-          ) {
-            event.preventDefault();
-            return true;
-          }
-          return false;
-        }
-
-        const mark = clickedMark(event.target as Element | null);
-        if (!mark) return activateMarkAtPosition(view, pos);
-        try {
-          const from = view.posAtDOM(mark.element, 0, 1);
-          const to = view.posAtDOM(
-            mark.element,
-            mark.element.childNodes.length,
-            -1
-          );
-          return activateMarkRange(
-            view,
-            mark.markName,
-            from,
-            to,
-            pos
-          );
-        } catch {
-          return false;
-        }
+        return activateMarkFromMouse(view, pos, event);
       },
     },
   });

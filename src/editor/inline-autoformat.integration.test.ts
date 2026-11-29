@@ -1,7 +1,7 @@
 import { editorViewCtx } from "@milkdown/kit/core";
 import { NodeSelection, TextSelection } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createEditor, getMarkdown, setMarkdown } from "./index";
 import { markSourceKey } from "./mark-source";
 
@@ -19,14 +19,19 @@ function typePlainText(view: EditorView, text: string): void {
 
 function clickInlineHtml(view: EditorView, element: HTMLElement): boolean {
   const pos = view.posAtDOM(element, 0, 1);
-  return Boolean(
-    view.someProp("handleClick", (handler) =>
-      handler(view, pos, {
-        button: 0,
-        target: element,
-      } as unknown as MouseEvent)
-    )
-  );
+  vi.spyOn(view, "posAtCoords").mockReturnValue({
+    pos,
+    inside: -1,
+  });
+  const event = new MouseEvent("mousedown", {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+  });
+  element.dispatchEvent(event);
+  return event.defaultPrevented;
 }
 
 describe("inline markdown autoformat integration", () => {

@@ -3,6 +3,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { describe, expect, it, vi } from "vitest";
 import { createEditor, getMarkdown, setMarkdown } from "./index";
 import { getExportHtml } from "./exporter";
+import { MENU_PRESERVE_EDITING_ATTRIBUTE } from "./menu-preserve";
 
 vi.mock("./mathjax", () => ({
   loadMathJax: vi.fn(async () => ({})),
@@ -123,6 +124,19 @@ describe("Mermaid code blocks", () => {
           root.querySelector(".milkdown-code-block .codemirror-host.hidden")
         ).toBeNull();
       });
+
+      const menuButton = document.createElement("button");
+      menuButton.setAttribute(MENU_PRESERVE_EDITING_ATTRIBUTE, "");
+      document.body.appendChild(menuButton);
+      menuButton.dispatchEvent(
+        new MouseEvent("pointerdown", { bubbles: true })
+      );
+      expect(
+        root.querySelector(
+          ".milkdown-code-block.is-editing-mermaid-source"
+        )
+      ).not.toBeNull();
+      menuButton.remove();
 
       document.body.dispatchEvent(
         new MouseEvent("pointerdown", { bubbles: true })

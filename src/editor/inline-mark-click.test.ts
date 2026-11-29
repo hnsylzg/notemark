@@ -15,7 +15,7 @@ import { editorViewCtx } from "@milkdown/kit/core";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { undo, undoDepth } from "@milkdown/prose/history";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createEditor, getMarkdown, setMarkdown } from "./index";
 import { markSourceKey } from "./mark-source";
 
@@ -63,23 +63,24 @@ async function openEditor(markdown: string): Promise<{
   };
 }
 
-/** 模拟鼠标点中某个元素（走项目自己的 handleClick 链） */
+/** 模拟鼠标按中某个元素（走项目自己的 mousedown 链） */
 function clickElement(
   view: EditorView,
   element: HTMLElement,
   pos = view.posAtDOM(element, 0, 1)
 ): void {
-  view.someProp("handleClick", (handler) =>
-    handler(view, pos, {
+  vi.spyOn(view, "posAtCoords").mockReturnValue({
+    pos,
+    inside: -1,
+  });
+  element.dispatchEvent(
+    new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
       button: 0,
-      // 真实鼠标事件一定带坐标：代码块「点下方空白补空段」的插件会读 clientY，
-      // 缺省成 undefined 会让 0 与 0 比较失真，凭空插入一个空段落。
       clientX: 0,
       clientY: 0,
-      target: element,
-      preventDefault() {},
-      stopPropagation() {},
-    } as unknown as MouseEvent)
+    })
   );
 }
 

@@ -44,6 +44,7 @@ import {
   createFootnoteReferenceView,
 } from "./footnote";
 import type { ObjectMenuContext } from "./object-menu-context";
+import { MENU_PRESERVE_EDITING_ATTRIBUTE } from "./menu-preserve";
 
 vi.mock("./mathjax", () => ({
   renderMathJaxSvg: vi.fn(async (tex: string) => {
@@ -637,6 +638,88 @@ describe("right-click selection preservation", () => {
     }
   );
 
+  it("keeps inline code expanded when quick copy is pressed", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const inlineCode = schema.marks.inlineCode.create();
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, schema.text("code", [inlineCode])),
+    ]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(doc, 3),
+        plugins: [
+          createMarkSourcePlugin(),
+          createFormatMenuProsePlugin(() => "`code`"),
+        ],
+      }),
+    });
+
+    try {
+      expect(startMarkSource(view, "inlineCode")).toBe(true);
+      const session = markSourceKey.getState(view.state)!;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(
+            view.state.doc,
+            session.from,
+            session.to
+          )
+        )
+      );
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: session.from + 3,
+        inside: -1,
+      });
+      view.dom.querySelector("p")!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      const copy = document.querySelector<HTMLButtonElement>(
+        '[aria-label="复制选中文字"]'
+      );
+      expect(copy).not.toBeNull();
+      expect(
+        copy!.hasAttribute(MENU_PRESERVE_EDITING_ATTRIBUTE)
+      ).toBe(true);
+      copy!.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        })
+      );
+      expect(markSourceKey.getState(view.state)).not.toBeNull();
+
+      copy!.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("`code`");
+      expect(markSourceKey.getState(view.state)).not.toBeNull();
+      expect(view.state.doc.textContent).toBe("`code`");
+      expect(view.state.selection.empty).toBe(false);
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      view.destroy();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["粘贴为纯文本", "粘贴"])(
     "keeps inline math expanded and pastes into its source with %s",
     async (label) => {
@@ -721,6 +804,81 @@ describe("right-click selection preservation", () => {
       }
     }
   );
+
+  it("copies the selected text from an expanded inline formula", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const math = schema.nodes.math_inline.create(
+      null,
+      schema.text("x^2")
+    );
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, math),
+    ]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(doc, 3),
+        plugins: [createFormatMenuProsePlugin()],
+      }),
+      nodeViews: {
+        math_inline: createMathInlineNodeView,
+      },
+    });
+
+    try {
+      const mathDom = view.dom.querySelector<HTMLElement>(
+        ".milkdown-math-inline"
+      )!;
+      const input = mathDom.querySelector<HTMLInputElement>(
+        ".milkdown-math-inline-input"
+      )!;
+      mathDom.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      input.setSelectionRange(1, 2);
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: 1,
+        inside: 0,
+      });
+      input.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+      input.setSelectionRange(2, 2);
+      input.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+      const copy = document.querySelector<HTMLButtonElement>(
+        '[aria-label="复制公式源码"]'
+      )!;
+      copy.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("x");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      view.destroy();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
 
   const blockSourceCases = [
     {
@@ -2360,6 +2518,88 @@ describe("code block context menu", () => {
     }
   });
 
+  it("copies the selected code before the whole fenced block", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const doc = schema.node("doc", null, [schema.node("codeBlock")]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        plugins: [
+          createFormatMenuProsePlugin(
+            () => "```\nconst value = 1;\n```"
+          ),
+        ],
+      }),
+    });
+    let codeView: CodeMirrorView | null = null;
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: 0,
+        inside: -1,
+      });
+      const target = view.dom.querySelector<HTMLElement>(
+        ".milkdown-code-block"
+      )!;
+      const codeEditor = document.createElement("div");
+      codeEditor.className = "cm-editor";
+      target.appendChild(codeEditor);
+      codeView = new CodeMirrorView({
+        parent: codeEditor,
+        state: CodeMirrorState.create({
+          doc: "keep()",
+          selection: { anchor: 0, head: 4 },
+        }),
+      });
+      const content = codeEditor.querySelector<HTMLElement>(".cm-content")!;
+      vi.spyOn(codeView, "posAtCoords").mockReturnValue(2);
+      content.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+      codeView.dispatch({
+        selection: { anchor: 0 },
+      });
+      content.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      const copy = document.querySelector<HTMLButtonElement>(
+        '[aria-label="复制代码源码"]'
+      );
+      expect(copy?.disabled).toBe(false);
+      copy?.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("keep");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      codeView?.destroy();
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
   it("offers copy as image for a rendered Mermaid preview", () => {
     const doc = schema.node("doc", null, [schema.node("codeBlock")]);
     const host = document.createElement("div");
@@ -2395,6 +2635,16 @@ describe("code block context menu", () => {
         document.querySelectorAll(".mt-context-menu__label")
       ).map((node) => node.textContent);
       expect(labels).toContain("复制为图片");
+      const clipboardSubmenu = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          ".mt-context-menu__item"
+        )
+      ).find((button) =>
+        button.textContent?.includes("复制 / 粘贴为…")
+      );
+      expect(
+        clipboardSubmenu?.hasAttribute(MENU_PRESERVE_EDITING_ATTRIBUTE)
+      ).toBe(true);
     } finally {
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
@@ -3682,6 +3932,140 @@ describe("table quick copy", () => {
     }
   });
 
+  it("copies all selected table cells instead of one cell", async () => {
+    const clipboardItems: Array<Record<string, Blob>> = [];
+    class TestClipboardItem {
+      readonly items: Record<string, Blob>;
+
+      constructor(items: Record<string, Blob>) {
+        this.items = items;
+      }
+    }
+    const write = vi.fn(
+      async (items: TestClipboardItem[]) => {
+        clipboardItems.push(items[0].items);
+      }
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { write, writeText },
+      userAgent: "",
+    });
+    vi.stubGlobal("ClipboardItem", TestClipboardItem);
+    const table = createTable();
+    const doc = tableSchema.node("doc", null, [table]);
+    const map = TableMap.get(table);
+    const seed = TextSelection.create(doc, map.map[0] + 3);
+    const cells = getAllCellsInTable(seed)!;
+    const selection = CellSelection.create(
+      doc,
+      cells[1].pos,
+      cells[3].pos
+    );
+    const { view, host } = createTableView(selection);
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: cells[1].pos + 1,
+        inside: -1,
+      });
+      view.dom.querySelectorAll("th")[1].dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      const copy = document.querySelector<HTMLButtonElement>(
+        '[aria-label="复制选中单元格"]'
+      );
+      expect(copy?.disabled).toBe(false);
+      copy?.click();
+      await flushClipboardTasks();
+
+      expect(write).toHaveBeenCalledOnce();
+      const html = await clipboardItems[0]["text/html"].text();
+      const text = await clipboardItems[0]["text/plain"].text();
+      expect(html).toContain(">B<");
+      expect(html).toContain(">B1<");
+      expect(html).not.toContain(">A<");
+      expect(html).not.toContain(">A1<");
+      expect(text).toContain("B");
+      expect(text).toContain("B1");
+      expect(text).not.toContain("A1");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("copies all selected table cells as plain text", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const table = createTable();
+    const doc = tableSchema.node("doc", null, [table]);
+    const map = TableMap.get(table);
+    const seed = TextSelection.create(doc, map.map[0] + 3);
+    const cells = getAllCellsInTable(seed)!;
+    const selection = CellSelection.create(
+      doc,
+      cells[1].pos,
+      cells[3].pos
+    );
+    const { view, host } = createTableView(selection);
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: cells[1].pos + 1,
+        inside: -1,
+      });
+      view.dom.querySelectorAll("th")[1].dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      const copyPlainText = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          ".mt-context-menu__item"
+        )
+      ).find(
+        (button) =>
+          button.querySelector(".mt-context-menu__label")
+            ?.textContent === "复制为纯文本"
+      );
+      expect(copyPlainText?.disabled).toBe(false);
+      copyPlainText?.click();
+      await vi.waitFor(() =>
+        expect(writeText).toHaveBeenCalled()
+      );
+
+      const text = String(writeText.mock.calls[0][0]);
+      expect(text).toContain("B");
+      expect(text).toContain("B1");
+      expect(text).not.toContain("A1");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
   it("cuts table source only after the clipboard write succeeds", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", {
@@ -3727,7 +4111,7 @@ describe("table quick copy", () => {
     }
   });
 
-  it("uses the Markdown serializer for an ordinary text selection", async () => {
+  it("copies selected text without Markdown syntax", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", {
       clipboard: { writeText },
@@ -3766,13 +4150,13 @@ describe("table quick copy", () => {
       );
 
       const copy = document.querySelector<HTMLButtonElement>(
-        '[aria-label="复制 Markdown 源码"]'
+        '[aria-label="复制选中文字"]'
       );
       expect(copy?.disabled).toBe(false);
       copy?.click();
       await Promise.resolve();
 
-      expect(writeText).toHaveBeenCalledWith("**bold**");
+      expect(writeText).toHaveBeenCalledWith("bold");
     } finally {
       document.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
@@ -3783,7 +4167,222 @@ describe("table quick copy", () => {
     }
   });
 
-  it("cuts an ordinary selection as Markdown source", async () => {
+  it("does not include serializer syntax when copying selected text", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, schema.text("x")),
+    ]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(doc, 1, 2),
+        plugins: [
+          createFormatMenuProsePlugin(() => String.raw`\\\_`),
+        ],
+      }),
+    });
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: 1,
+        inside: -1,
+      });
+      view.dom.querySelector("p")!.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      document
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="复制选中文字"]'
+        )
+        ?.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("x");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("copies a table text selection before the whole table", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const doc = tableSchema.node("doc", null, [createTable()]);
+    let textPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "B") {
+        textPos = pos;
+        return false;
+      }
+      return true;
+    });
+    expect(textPos).toBeGreaterThan(0);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema: tableSchema,
+        doc,
+        selection: TextSelection.create(doc, textPos, textPos + 1),
+        plugins: [
+          tableEditing({ allowTableNodeSelection: true }),
+          createFormatMenuProsePlugin(() => "B"),
+        ],
+      }),
+    });
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: textPos,
+        inside: -1,
+      });
+      view.dom.querySelectorAll("th")[1].dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      const copy = document.querySelector<HTMLButtonElement>(
+        '[aria-label="复制选中文字"]'
+      );
+      expect(copy?.disabled).toBe(false);
+      copy?.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("B");
+      expect(writeText).not.toHaveBeenCalledWith(
+        expect.stringContaining("| A | B |")
+      );
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("keeps a text selection when an inline object captures right-click", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText },
+      userAgent: "",
+    });
+    const math = schema.nodes.math_inline.create(
+      null,
+      schema.text("x")
+    );
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text("A"),
+        math,
+        schema.text("B"),
+      ]),
+    ]);
+    let mathPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.type.name === "math_inline") {
+        mathPos = pos;
+        return false;
+      }
+      return true;
+    });
+    expect(mathPos).toBeGreaterThan(0);
+    const mathNode = doc.nodeAt(mathPos)!;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(
+          doc,
+          1,
+          mathPos + mathNode.nodeSize + 1
+        ),
+        plugins: [
+          createFormatMenuProsePlugin(() => "selected"),
+        ],
+      }),
+      nodeViews: {
+        math_inline: createMathInlineNodeView,
+      },
+    });
+
+    try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: mathPos,
+        inside: -1,
+      });
+      const mathDom = view.dom.querySelector<HTMLElement>(
+        ".milkdown-math-inline"
+      )!;
+      mathDom.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, mathPos + 1)
+        )
+      );
+      mathDom.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      document
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="复制选中文字"]'
+        )
+        ?.click();
+      await flushClipboardTasks();
+
+      expect(writeText).toHaveBeenCalledWith("AxB");
+    } finally {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+      vi.unstubAllGlobals();
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("cuts selected text without Markdown syntax", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", {
       clipboard: { writeText },
@@ -3823,12 +4422,12 @@ describe("table quick copy", () => {
 
       document
         .querySelector<HTMLButtonElement>(
-          '[aria-label="剪切 Markdown 源码"]'
+          '[aria-label="剪切选中文字"]'
         )
         ?.click();
       await flushClipboardTasks();
 
-      expect(writeText).toHaveBeenCalledWith("**bold**");
+      expect(writeText).toHaveBeenCalledWith("bold");
       expect(view.state.doc.textContent).toBe("");
     } finally {
       document.dispatchEvent(

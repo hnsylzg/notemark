@@ -36,6 +36,7 @@ import type {
   Node as PMNode,
   NodeType,
   ResolvedPos,
+  Slice,
 } from "@milkdown/prose/model";
 import type { EditorView } from "@milkdown/prose/view";
 import { EditorView as CodeMirrorView } from "@codemirror/view";
@@ -267,6 +268,26 @@ let pendingRightClick: {
   caretPos: number;
   blockInsertAtEnd: boolean;
   textblock: TextblockTarget | null;
+} | null = null;
+let rightClickSelection:
+  | {
+      view: EditorView;
+      from: number;
+      to: number;
+      isNodeSelection: boolean;
+    }
+  | null = null;
+let rightClickCodeSelection: {
+  view: EditorView;
+  codeView: CodeMirrorView;
+  from: number;
+  to: number;
+} | null = null;
+let rightClickSourceControlSelection: {
+  view: EditorView;
+  control: TextSourceControl;
+  from: number;
+  to: number;
 } | null = null;
 type MarkdownSourceSerializer = (node: PMNode) => string;
 const markdownSourceSerializers = new WeakMap<
@@ -1283,8 +1304,74 @@ function deleteSourceTarget(
   view.focus();
 }
 
+const MARKDOWN_ESCAPABLE_CHARS = new Set(
+  "\\`*_{}[]()#+-.!_|<>~".split("")
+);
+
+function removeGeneratedMarkdownEscapes(source: string): string {
+  const unescapeInline = (line: string): string => {
+    let result = "";
+    let index = 0;
+    while (index < line.length) {
+      const char = line[index];
+      if (char === "`" || char === "$") {
+        const markerLength =
+          char === "$" && line[index + 1] === "$" ? 2 : 1;
+        const marker = char.repeat(markerLength);
+        const end = line.indexOf(marker, index + markerLength);
+        if (end >= 0) {
+          result += line.slice(index, end + markerLength);
+          index = end + markerLength;
+          continue;
+        }
+      }
+      if (
+        char === "\\" &&
+        index + 1 < line.length &&
+        MARKDOWN_ESCAPABLE_CHARS.has(line[index + 1])
+      ) {
+        result += line[index + 1];
+        index += 2;
+        continue;
+      }
+      result += char;
+      index += 1;
+    }
+    return result;
+  };
+
+  const lines = source.split("\n");
+  const result: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  for (const line of lines) {
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
+    if (fenceChar) {
+      result.push(line);
+      if (
+        fence.startsWith(fenceChar) &&
+        fence.length >= fenceLength
+      ) {
+        fenceChar = null;
+        fenceLength = 0;
+      }
+      continue;
+    }
+    if (fence) {
+      fenceChar = fence[0] as "`" | "~";
+      fenceLength = fence.length;
+      result.push(line);
+      continue;
+    }
+    result.push(unescapeInline(line));
+  }
+  return result.join("\n");
+}
+
 function normalizeMarkdownSource(source: string): string {
-  return source.replace(/\r\n?/g, "\n").trimEnd();
+  return removeGeneratedMarkdownEscapes(
+    source.replace(/\r\n?/g, "\n").trimEnd()
+  );
 }
 
 function serializeSourceNode(
@@ -1307,20 +1394,110 @@ function serializeSourceNode(
   }
 }
 
-function serializeSourceSelection(view: EditorView): string | null {
+const LIST_NODE_NAMES = new Set(["bullet_list", "ordered_list"]);
+
+function selectedListDocument(
+  view: EditorView,
+  range: { from: number; to: number },
+  slice: Slice
+): PMNode {
+  const docType = view.state.schema.nodes.doc;
+  const $from = view.state.doc.resolve(range.from);
+  const $to = view.state.doc.resolve(range.to);
+  const commonDepth = Math.min($from.depth, $to.depth);
+
+  for (let depth = commonDepth; depth > 0; depth -= 1) {
+    const list = $from.node(depth);
+    if (
+      !LIST_NODE_NAMES.has(list.type.name) ||
+      $from.before(depth) !== $to.before(depth)
+    ) {
+      continue;
+    }
+
+    let containsOnlyListItems = slice.content.childCount > 0;
+    slice.content.forEach((node) => {
+      if (node.type.name !== "list_item") {
+        containsOnlyListItems = false;
+      }
+    });
+    if (containsOnlyListItems) {
+      return docType.create(
+        null,
+        list.type.create(list.attrs, slice.content)
+      );
+    }
+  }
+
+  return docType.create(null, slice.content);
+}
+
+function serializeSourceSelection(
+  view: EditorView,
+  range?: { from: number; to: number } | null
+): string | null {
   const selection = view.state.selection;
-  if (selection.empty) return null;
+  const slice = range
+    ? view.state.doc.slice(range.from, range.to)
+    : selection.content();
+  if (!slice.content.size) return null;
   const serializer = markdownSourceSerializers.get(view);
   if (!serializer) return null;
   try {
-    const doc = view.state.schema.nodes.doc.create(
-      null,
-      selection.content().content
-    );
+    const doc =
+      range == null
+        ? view.state.schema.nodes.doc.create(null, slice.content)
+        : selectedListDocument(view, range, slice);
     return normalizeMarkdownSource(serializer(doc));
   } catch {
     return null;
   }
+}
+
+function selectionPlainText(
+  view: EditorView,
+  range?: { from: number; to: number } | null
+): string | null {
+  const slice = range
+    ? view.state.doc.slice(range.from, range.to)
+    : view.state.selection.content();
+  if (!slice.content.size) return null;
+  const text = slice.content.textBetween(
+    0,
+    slice.content.size,
+    "\n",
+    (leaf) => {
+      if (leaf.type.name === "image") {
+        return String(leaf.attrs.alt ?? "");
+      }
+      if (leaf.type.name === "footnote_reference") {
+        return String(leaf.attrs.label ?? "");
+      }
+      return leaf.textContent;
+    }
+  );
+  return normalizeClipboardPlainText(
+    text
+  );
+}
+
+function selectionSpansMultipleLines(
+  view: EditorView,
+  range: { from: number; to: number }
+): boolean {
+  const $from = view.state.doc.resolve(range.from);
+  const $to = view.state.doc.resolve(range.to);
+  if (!$from.sameParent($to)) return true;
+  const slice = view.state.doc.slice(range.from, range.to);
+  let hasBreak = false;
+  slice.content.descendants((node) => {
+    if (node.type.name === "hard_break") {
+      hasBreak = true;
+      return false;
+    }
+    return true;
+  });
+  return hasBreak;
 }
 
 async function pasteAt(
@@ -2045,8 +2222,6 @@ const PARAGRAPH_ONLY_INSERT_CONTEXT_BLOCKS = new Set([
 ]);
 
 const TABLE_CELL_ROLES = new Set(["cell", "header_cell"]);
-const LIST_NODE_NAMES = new Set(["bullet_list", "ordered_list"]);
-
 function listInsertBoundaryAt(
   view: EditorView,
   pos: number
@@ -2807,14 +2982,67 @@ function openMenu(
     : imageSourceEditor
       ? currentContentEditableSelection(imageSourceEditor)
       : null;
+  const sourceControlRange =
+    sourceControl &&
+    rightClickSourceControlSelection?.view === view &&
+    rightClickSourceControlSelection.control === sourceControl
+      ? {
+          from: rightClickSourceControlSelection.from,
+          to: rightClickSourceControlSelection.to,
+        }
+      : sourceControl
+        ? {
+            from: sourceControl.selectionStart ?? 0,
+            to:
+              sourceControl.selectionEnd ??
+              sourceControl.selectionStart ??
+              0,
+          }
+        : null;
+  const hasSourceControlSelection =
+    !!sourceControl &&
+    !!sourceControlRange &&
+    sourceControlRange.to > sourceControlRange.from;
   const sourceSelection =
     !!sourceRange && sourceRange.end > sourceRange.start;
   const noSelection = sourceEditor || imageSourceEditor
     ? !sourceSelection
     : view.state.selection.empty;
+  const contextSelection =
+    rightClickSelection?.view === view
+      ? rightClickSelection
+      : !view.state.selection.empty
+        ? {
+            from: view.state.selection.from,
+            to: view.state.selection.to,
+            isNodeSelection:
+              view.state.selection instanceof NodeSelection,
+          }
+        : null;
+  const cellSelection =
+    view.state.selection instanceof CellSelection
+      ? view.state.selection
+      : null;
   const hasPlainTextSelection =
-    !view.state.selection.empty &&
-    !(view.state.selection instanceof NodeSelection);
+    !!contextSelection &&
+    !contextSelection.isNodeSelection &&
+    !cellSelection;
+  const selectionIsMultiLine =
+    !!contextSelection &&
+    hasPlainTextSelection &&
+    selectionSpansMultipleLines(view, contextSelection);
+  const copySelectionFirst =
+    !sourceEditor &&
+    !imageSourceEditor &&
+    !codeBlock &&
+    hasPlainTextSelection &&
+    !selectionIsMultiLine;
+  const copySelectionSource =
+    !sourceEditor &&
+    !imageSourceEditor &&
+    !codeBlock &&
+    hasPlainTextSelection &&
+    selectionIsMultiLine;
   const sourcePlainText =
     sourceEditor && sourceRange
       ? htmlSourceCopyText(sourceEditor, sourceRange)
@@ -2838,7 +3066,13 @@ function openMenu(
       : objectPlainTextSource(objectMenu)
     : "";
   const codeQuickSelection = codeBlock?.view
-    ? codeSelection(codeBlock.view)
+    ? rightClickCodeSelection?.view === view &&
+      rightClickCodeSelection.codeView === codeBlock.view
+      ? {
+          from: rightClickCodeSelection.from,
+          to: rightClickCodeSelection.to,
+        }
+      : codeSelection(codeBlock.view)
     : null;
   const hasCodeSelection =
     !!codeQuickSelection &&
@@ -2872,6 +3106,12 @@ function openMenu(
     ? "复制 HTML 源码"
     : imageSourceEditor
       ? "复制图片源码"
+      : copySelectionFirst
+        ? "复制选中文字"
+      : copySelectionSource
+        ? "复制 Markdown 源码"
+      : cellSelection
+        ? "复制选中单元格"
       : tableCell
         ? "复制表格源码"
         : codeBlock
@@ -2916,26 +3156,89 @@ function openMenu(
       }
       return;
     }
+    if (
+      sourceControl &&
+      sourceControlRange &&
+      hasSourceControlSelection
+    ) {
+      const selected = sourceControl.value.slice(
+        sourceControlRange.from,
+        sourceControlRange.to
+      );
+      closeMenu();
+      void writeClipboardText(selected)
+        .then(() => {
+          if (cut) {
+            sourceControl.setRangeText(
+              "",
+              sourceControlRange.from,
+              sourceControlRange.to,
+              "start"
+            );
+            sourceControl.dispatchEvent(
+              new Event("input", { bubbles: true })
+            );
+          }
+          sourceControl.focus();
+        })
+        .catch((error) => {
+          alert(
+            `无法写入剪贴板：${error instanceof Error ? error.message : String(error)}`
+          );
+        });
+      return;
+    }
+
+    if (cellSelection) {
+      const pendingCopy = copySelection(view, cut);
+      closeMenu();
+      void pendingCopy.catch((error) => {
+        alert(
+          `无法写入剪贴板：${error instanceof Error ? error.message : String(error)}`
+        );
+      });
+      return;
+    }
 
     let source: string | null = null;
     let deleteTarget: { node: PMNode; pos: number } | null = null;
-    let deleteSelection = false;
-    if (codeBlock) {
-      deleteTarget = sourceNodeTargetAt(
-        view,
-        codeBlock.element,
-        new Set(["code_block"])
-      );
-      source = serializeSourceNode(
-        view,
-        deleteTarget?.node ?? null
-      );
-      if (source == null) {
-        const language =
-          codeBlock.element
-            .querySelector<HTMLElement>(".language-button")
-            ?.textContent?.trim() ?? "";
-        source = withCodeFence(codeSource, language);
+    let deleteRange: { from: number; to: number } | null = null;
+    let codeDeleteRange: {
+      view: CodeMirrorView;
+      from: number;
+      to: number;
+    } | null = null;
+    if (copySelectionFirst) {
+      source = selectionPlainText(view, contextSelection);
+      deleteRange = contextSelection;
+    } else if (copySelectionSource) {
+      source = serializeSourceSelection(view, contextSelection);
+      deleteRange = contextSelection;
+    } else if (codeBlock) {
+      if (hasCodeSelection && codeBlock.view && codeQuickSelection) {
+        source = codeSource;
+        codeDeleteRange = {
+          view: codeBlock.view,
+          from: codeQuickSelection.from,
+          to: codeQuickSelection.to,
+        };
+      } else {
+        deleteTarget = sourceNodeTargetAt(
+          view,
+          codeBlock.element,
+          new Set(["code_block"])
+        );
+        source = serializeSourceNode(
+          view,
+          deleteTarget?.node ?? null
+        );
+        if (source == null) {
+          const language =
+            codeBlock.element
+              .querySelector<HTMLElement>(".language-button")
+              ?.textContent?.trim() ?? "";
+          source = withCodeFence(codeSource, language);
+        }
       }
     } else if (objectMenu) {
       if (objectMenu.node) {
@@ -3003,7 +3306,7 @@ function openMenu(
         }
       } else {
         source = serializeSourceSelection(view);
-        deleteSelection = true;
+        deleteRange = contextSelection;
       }
     }
 
@@ -3014,8 +3317,21 @@ function openMenu(
         if (!cut) return;
         if (deleteTarget) {
           deleteSourceTarget(view, deleteTarget);
-        } else if (deleteSelection && !view.state.selection.empty) {
-          view.dispatch(view.state.tr.deleteSelection());
+        } else if (codeDeleteRange) {
+          codeDeleteRange.view.dispatch({
+            changes: {
+              from: codeDeleteRange.from,
+              to: codeDeleteRange.to,
+              insert: "",
+            },
+          });
+          codeDeleteRange.view.focus();
+        } else if (deleteRange && deleteRange.to > deleteRange.from) {
+          view.dispatch(
+            view.state.tr
+              .delete(deleteRange.from, deleteRange.to)
+              .scrollIntoView()
+          );
         }
         view.focus();
       })
@@ -3056,6 +3372,7 @@ function openMenu(
     quickCopyLabel.replace(/^复制/, "剪切"),
     () => copyContextSource(true),
     {
+      preserveEditing: true,
       disabled:
         sourceEditor || imageSourceEditor ? !sourceSelection : !canCopySource,
     }
@@ -3065,7 +3382,7 @@ function openMenu(
     "copy",
     quickCopyLabel,
     () => copyContextSource(),
-    { disabled: !canCopySource }
+    { preserveEditing: true, disabled: !canCopySource }
   );
   addIconButton(
     quickGrid,
@@ -3170,7 +3487,12 @@ function openMenu(
     }
   };
 
-  const clipboardAs = addSubmenu("", "复制 / 粘贴为…");
+  const clipboardAs = addSubmenu(
+    "",
+    "复制 / 粘贴为…",
+    menu,
+    { preserveEditing: true }
+  );
   const clipboardMath = math ?? inlineMath;
   const hasSpecificClipboardActions =
     !!diagramPreview ||
@@ -3331,6 +3653,7 @@ function openMenu(
   };
   if (hasSpecificClipboardActions) addSeparator(clipboardAs);
   addTextAction(clipboardAs, "复制为纯文本", copyGlobalText, {
+    preserveEditing: true,
     disabled: !plainTextCopyAvailable,
   });
   addTextAction(clipboardAs, "复制为 HTML 代码", () => {
@@ -3352,6 +3675,8 @@ function openMenu(
       return;
     }
     runClipboardAs("copyHtml");
+  }, {
+    preserveEditing: true,
   });
   addTextAction(clipboardAs, "粘贴为纯文本", pasteGlobalPlainText, {
     preserveEditing: true,
@@ -3628,6 +3953,98 @@ export function createFormatMenuProsePlugin(
         if (sourceSerializer) {
           markdownSourceSerializers.set(editorView, sourceSerializer);
         }
+        const captureContextSelection = (event: MouseEvent): void => {
+          if (event.button === 0) {
+            rightClickSelection = null;
+            rightClickCodeSelection = null;
+            rightClickSourceControlSelection = null;
+            return;
+          }
+          if (event.button !== 2) return;
+          const target = event.target as Element | null;
+          rightClickSelection = null;
+          rightClickCodeSelection = null;
+          rightClickSourceControlSelection = null;
+          if (!target) return;
+
+          const sourceControl = sourceControlAtTarget(target);
+          if (sourceControl) {
+            const from = sourceControl.selectionStart ?? 0;
+            const to = sourceControl.selectionEnd ?? from;
+            if (to > from) {
+              rightClickSourceControlSelection = {
+                view: editorView,
+                control: sourceControl,
+                from,
+                to,
+              };
+            }
+          }
+
+          const codeBlock = target.closest<HTMLElement>(
+            ".milkdown-code-block"
+          );
+          if (codeBlock) {
+            const codeEditor =
+              codeBlock.querySelector<HTMLElement>(".cm-editor");
+            const codeView = codeEditor
+              ? CodeMirrorView.findFromDOM(codeEditor)
+              : null;
+            if (codeView) {
+              const selection = codeView.state.selection.main;
+              const hit = codeView.posAtCoords({
+                x: event.clientX,
+                y: event.clientY,
+              });
+              if (
+                !selection.empty &&
+                (hit == null ||
+                  (hit >= selection.from && hit <= selection.to))
+              ) {
+                rightClickCodeSelection = {
+                  view: editorView,
+                  codeView,
+                  from: selection.from,
+                  to: selection.to,
+                };
+              }
+            }
+            return;
+          }
+
+          if (target.closest("td, th")) {
+            rightClickSelection = null;
+            return;
+          }
+          const selection = editorView.state.selection;
+          if (selection.empty) {
+            rightClickSelection = null;
+            return;
+          }
+          const captured = captureRightClick(
+            editorView,
+            target,
+            event.clientX,
+            event.clientY
+          );
+          const intersectsSelection =
+            !!captured &&
+            (hitOnSelection(editorView, captured.caretPos) ||
+              nativeSelectionIntersectsTarget(editorView, target));
+          rightClickSelection = intersectsSelection
+            ? {
+                view: editorView,
+                from: selection.from,
+                to: selection.to,
+                isNodeSelection: selection instanceof NodeSelection,
+              }
+            : null;
+        };
+        editorView.dom.addEventListener(
+          "mousedown",
+          captureContextSelection,
+          true
+        );
         const onImageSourceContextMenu = (event: Event): void => {
           if (!(event instanceof CustomEvent)) return;
           const sourceEditor = event.target;
@@ -3811,7 +4228,15 @@ export function createFormatMenuProsePlugin(
               event.clientY,
               captured?.caretPos ?? editorView.state.selection.from,
               captured?.textblock ?? null,
-              math
+              math,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null,
+              sourceControlAtTarget(target)
             );
             return;
           }
@@ -3959,6 +4384,14 @@ export function createFormatMenuProsePlugin(
         return {
           destroy() {
             markdownSourceSerializers.delete(editorView);
+            rightClickSelection = null;
+            rightClickCodeSelection = null;
+            rightClickSourceControlSelection = null;
+            editorView.dom.removeEventListener(
+              "mousedown",
+              captureContextSelection,
+              true
+            );
             editorView.dom.removeEventListener(
               "contextmenu",
               onContextMenu,

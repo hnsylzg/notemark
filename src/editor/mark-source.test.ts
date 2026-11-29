@@ -99,6 +99,28 @@ function formatState(state: EditorState): EditorState {
   return tr ? state.applyTransaction(tr).state : state;
 }
 
+function dispatchMousedown(
+  view: EditorView,
+  pos: number,
+  target: Element,
+  init: MouseEventInit = {}
+): MouseEvent {
+  vi.spyOn(view, "posAtCoords").mockReturnValue({
+    pos,
+    inside: -1,
+  });
+  const event = new MouseEvent("mousedown", {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: 10,
+    clientY: 10,
+    ...init,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
 describe("Typora-style mark source editing", () => {
   it("inserts text after an expanded mark instead of after the next inline mark", () => {
     const strong = schema.marks.strong.create();
@@ -794,6 +816,68 @@ describe("Typora-style mark source editing", () => {
     ).toBe("strong");
   });
 
+  it.each([
+    ["forward", "from", "to"],
+    ["backward", "to", "from"],
+  ] as const)(
+    "keeps a complete %s selection open at its release boundary",
+    (_direction, anchorSide, clickSide) => {
+      const strong = schema.marks.strong.create();
+      const doc = schema.node("doc", null, [
+        schema.node("paragraph", null, [
+          schema.text("bold", [strong]),
+          schema.text(" after"),
+        ]),
+      ]);
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const view = new EditorView(host, {
+        state: EditorState.create({
+          schema,
+          doc,
+          selection: TextSelection.create(doc, 2),
+          plugins: [createMarkSourcePlugin()],
+        }),
+      });
+
+      try {
+        expect(startMarkSource(view, "strong")).toBe(true);
+        const session = markSourceKey.getState(view.state)!;
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(
+              view.state.doc,
+              anchorSide === "from" ? session.from : session.to,
+              anchorSide === "from" ? session.to : session.from
+            )
+          )
+        );
+
+        expect(markSourceKey.getState(view.state)).not.toBeNull();
+        expect(view.state.doc.textContent).toBe("**bold** after");
+        expect(view.state.selection.empty).toBe(false);
+
+        vi.spyOn(view, "posAtCoords").mockReturnValue({
+          pos: clickSide === "from" ? session.from : session.to,
+          inside: -1,
+        });
+        view.dom.querySelector("p")!.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            clientX: 10,
+            clientY: 10,
+          })
+        );
+
+        expect(markSourceKey.getState(view.state)).not.toBeNull();
+        expect(view.state.selection.empty).toBe(false);
+      } finally {
+        view.destroy();
+        host.remove();
+      }
+    }
+  );
+
   it("preserves native vertical movement before closing source editing", () => {
     const strong = schema.marks.strong.create();
     const doc = schema.node("doc", null, [
@@ -908,7 +992,7 @@ describe("Typora-style mark source editing", () => {
     }
   });
 
-  it("closes source mode when the pointer lands at the source end", () => {
+  it("keeps source mode when the pointer lands on the source end boundary", () => {
     const state = stateWithText("粗体", 1, 3);
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -917,6 +1001,11 @@ describe("Typora-style mark source editing", () => {
     try {
       expect(startMarkSource(view, "strong")).toBe(true);
       const session = markSourceKey.getState(view.state)!;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, session.from)
+        )
+      );
       vi.spyOn(view, "posAtCoords").mockReturnValue({
         pos: session.to,
         inside: -1,
@@ -929,8 +1018,76 @@ describe("Typora-style mark source editing", () => {
         })
       );
 
+      expect(markSourceKey.getState(view.state)).not.toBeNull();
+      expect(view.state.doc.textContent).toBe("**粗体**");
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("keeps source mode when the pointer lands on the source start boundary", () => {
+    const state = stateWithText("bold", 1, 5);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, { state });
+
+    try {
+      expect(startMarkSource(view, "strong")).toBe(true);
+      const session = markSourceKey.getState(view.state)!;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, session.to)
+        )
+      );
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: session.from,
+        inside: -1,
+      });
+      view.dom.querySelector("p")!.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: false,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
+      expect(markSourceKey.getState(view.state)).not.toBeNull();
+      expect(view.state.doc.textContent).toBe("**bold**");
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("closes source mode just outside the source end", () => {
+    const state = stateWithText("bold", 1, 5);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, { state });
+
+    try {
+      expect(startMarkSource(view, "strong")).toBe(true);
+      const session = markSourceKey.getState(view.state)!;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, session.from)
+        )
+      );
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: session.to + 1,
+        inside: -1,
+      });
+      view.dom.querySelector("p")!.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: false,
+          clientX: 10,
+          clientY: 10,
+        })
+      );
+
       expect(markSourceKey.getState(view.state)).toBeNull();
-      expect(view.dom.querySelector("p")?.textContent).toBe("粗体");
+      expect(view.dom.querySelector("p")?.textContent).toBe("bold");
     } finally {
       view.destroy();
       host.remove();
@@ -1301,7 +1458,7 @@ describe("Typora-style mark source editing", () => {
     }
   });
 
-  it("reopens a rendered mark when its DOM is clicked", () => {
+  it("reopens a rendered mark on mousedown", () => {
     const strong = schema.marks.strong.create();
     const doc = schema.node("doc", null, [
       schema.node("paragraph", null, schema.text("粗体", [strong])),
@@ -1320,14 +1477,8 @@ describe("Typora-style mark source editing", () => {
     try {
       const strongElement = view.dom.querySelector("strong");
       expect(strongElement).not.toBeNull();
-      const handled = view.someProp("handleClick", (handler) =>
-        handler(
-          view,
-          2,
-          { button: 0, target: strongElement } as MouseEvent
-        )
-      );
-      expect(handled).toBe(true);
+      const event = dispatchMousedown(view, 2, strongElement!);
+      expect(event.defaultPrevented).toBe(true);
       expect(markSourceKey.getState(view.state)).toMatchObject({
         markName: "strong",
         from: 1,
@@ -1343,7 +1494,7 @@ describe("Typora-style mark source editing", () => {
     }
   });
 
-  it("expands a rendered link into Markdown source on click", () => {
+  it("expands a rendered link into Markdown source on mousedown", () => {
     const link = schema.marks.link.create({ href: "https://example.com" });
     const doc = schema.node("doc", null, [
       schema.node("paragraph", null, schema.text("链接", [link])),
@@ -1362,14 +1513,8 @@ describe("Typora-style mark source editing", () => {
     try {
       const anchor = view.dom.querySelector("a");
       expect(anchor).not.toBeNull();
-      const handled = view.someProp("handleClick", (handler) =>
-        handler(
-          view,
-          2,
-          { button: 0, target: anchor } as MouseEvent
-        )
-      );
-      expect(handled).toBe(true);
+      const event = dispatchMousedown(view, 2, anchor!);
+      expect(event.defaultPrevented).toBe(true);
       expect(markSourceKey.getState(view.state)).toMatchObject({
         markName: "link",
         from: 1,
@@ -1378,17 +1523,12 @@ describe("Typora-style mark source editing", () => {
         "[链接](https://example.com)"
       );
       expect(view.dom.querySelector("a")?.textContent).toBe("链接");
-      const clickEvent = {
-        button: 0,
-        target: view.dom.querySelector("a"),
-        preventDefault: vi.fn(),
-      } as unknown as MouseEvent;
-      expect(
-        view.someProp("handleClick", (handler) =>
-          handler(view, 2, clickEvent)
-        )
-      ).toBe(true);
-      expect(clickEvent.preventDefault).toHaveBeenCalled();
+      const activeLinkDown = dispatchMousedown(
+        view,
+        2,
+        view.dom.querySelector("a")!
+      );
+      expect(activeLinkDown.defaultPrevented).toBe(true);
 
       const href = "https://example.com";
       const urlStart =
@@ -1445,14 +1585,8 @@ describe("Typora-style mark source editing", () => {
         "a[data-reference-label]"
       );
       expect(anchor).not.toBeNull();
-      const handled = view.someProp("handleClick", (handler) =>
-        handler(
-          view,
-          2,
-          { button: 0, target: anchor } as MouseEvent
-        )
-      );
-      expect(handled).toBe(true);
+      const event = dispatchMousedown(view, 2, anchor!);
+      expect(event.defaultPrevented).toBe(true);
       expect(markSourceKey.getState(view.state)?.markName).toBe(
         LINK_REFERENCE_MARK_NAME
       );
@@ -1499,7 +1633,7 @@ describe("Typora-style mark source editing", () => {
       "[链接][site]",
     ],
   ])(
-    "activates a %s when the click lands on the paragraph at its tail",
+    "activates a %s when mousedown lands on the paragraph at its tail",
     (markName, mark, source) => {
       const doc = schema.node("doc", null, [
         schema.node("paragraph", null, schema.text("链接", [mark])),
@@ -1516,18 +1650,13 @@ describe("Typora-style mark source editing", () => {
       });
 
       try {
-        const handled = view.someProp("handleClick", (handler) =>
-          handler(
-            view,
-            3,
-            {
-              button: 0,
-              target: view.dom.querySelector("p"),
-            } as MouseEvent
-          )
+        const event = dispatchMousedown(
+          view,
+          3,
+          view.dom.querySelector("p")!
         );
 
-        expect(handled).toBe(true);
+        expect(event.defaultPrevented).toBe(true);
         expect(markSourceKey.getState(view.state)?.markName).toBe(
           markName
         );
@@ -1539,7 +1668,7 @@ describe("Typora-style mark source editing", () => {
     }
   );
 
-  it("expands a trailing mark from a window click over paragraph whitespace", () => {
+  it("expands a trailing mark on mousedown over paragraph whitespace", () => {
     const strong = schema.marks.strong.create();
     const doc = schema.node("doc", null, [
       schema.node("paragraph", null, [
@@ -1559,14 +1688,22 @@ describe("Typora-style mark source editing", () => {
     });
 
     try {
-      view.dom.dispatchEvent(
-        new MouseEvent("click", {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-        })
-      );
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: doc.content.size - 1,
+        inside: -1,
+      });
+      const mousedown = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+      });
+      view.dom
+        .querySelector("p")!
+        .dispatchEvent(mousedown);
 
+      expect(mousedown.defaultPrevented).toBe(true);
       expect(markSourceKey.getState(view.state)?.markName).toBe(
         "strong"
       );
@@ -1579,7 +1716,43 @@ describe("Typora-style mark source editing", () => {
     }
   });
 
-  it("expands at the mark boundary when text follows", () => {
+  it("does not expand from a release-time click over a selection", () => {
+    const strong = schema.marks.strong.create();
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, [
+        schema.text("bold", [strong]),
+        schema.text("after"),
+      ]),
+    ]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({
+        schema,
+        doc,
+        selection: TextSelection.create(doc, 1, 10),
+        plugins: [createMarkSourcePlugin()],
+      }),
+    });
+
+    try {
+      const handled = view.someProp("handleClick", (handler) =>
+        handler(view, 10, {
+          button: 0,
+          target: view.dom.querySelector("p"),
+        } as unknown as MouseEvent)
+      );
+      expect(handled).toBeFalsy();
+      expect(markSourceKey.getState(view.state)).toBeNull();
+      expect(view.state.selection.from).toBe(1);
+      expect(view.state.selection.to).toBe(10);
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
+
+  it("expands at the mark boundary on mousedown", () => {
     const strong = schema.marks.strong.create();
     const doc = schema.node("doc", null, [
       schema.node("paragraph", null, [
@@ -1599,14 +1772,21 @@ describe("Typora-style mark source editing", () => {
     });
 
     try {
+      vi.spyOn(view, "posAtCoords").mockReturnValue({
+        pos: 5,
+        inside: -1,
+      });
       const paragraph = view.dom.querySelector("p")!;
-      const handled = view.someProp("handleClick", (handler) =>
-        handler(view, 5, {
-          button: 0,
-          target: paragraph,
-        } as unknown as MouseEvent)
-      );
-      expect(handled).toBe(true);
+      const mousedown = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+      });
+      paragraph.dispatchEvent(mousedown);
+
+      expect(mousedown.defaultPrevented).toBe(true);
       expect(markSourceKey.getState(view.state)?.markName).toBe("strong");
       expect(paragraph.textContent).toBe("**bold**after");
     } finally {
@@ -1637,13 +1817,8 @@ describe("Typora-style mark source editing", () => {
     try {
       const paragraph = view.dom.querySelector("p")!;
       for (const pos of [6]) {
-        const handled = view.someProp("handleClick", (handler) =>
-          handler(view, pos, {
-            button: 0,
-            target: paragraph,
-          } as unknown as MouseEvent)
-        );
-        expect(handled).toBeFalsy();
+        const event = dispatchMousedown(view, pos, paragraph);
+        expect(event.defaultPrevented).toBe(false);
         expect(markSourceKey.getState(view.state)).toBeNull();
         expect(paragraph.textContent).toBe("教学重点：");
       }
