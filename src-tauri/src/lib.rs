@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::Manager;
 use tauri::{PhysicalPosition, PhysicalSize};
 use tauri_plugin_fs::FsExt;
@@ -647,6 +647,24 @@ fn replace_file_atomically(
   std::fs::rename(source, target).map_err(|e| e.to_string())
 }
 
+/// watch_doc 的去抖静默期：一次外部保存会连发多个事件（写入 / rename / 权限
+/// 变更），静默期内的后续事件只顺延等待，期满补发一次。
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// 等 `quiet` 时长的静默期：期间的新事件让等待重新计时（trailing-edge 去抖），
+/// 静默期满返回 true（应当补发一次通知）。
+/// 通道关闭（watcher 被移除，发送端已 drop）返回 false，调用方应结束线程。
+fn wait_until_quiet(rx: &std::sync::mpsc::Receiver<()>, quiet: Duration) -> bool {
+  use std::sync::mpsc::RecvTimeoutError;
+  loop {
+    match rx.recv_timeout(quiet) {
+      Ok(()) => continue,
+      Err(RecvTimeoutError::Timeout) => return true,
+      Err(RecvTimeoutError::Disconnected) => return false,
+    }
+  }
+}
+
 /// 设置当前窗口标题。
 /// 由前端在打开/切换文档时调用，避免依赖前端 `webview` 变量的初始化时机
 ///（它要等到 onMounted 末尾才赋值，而拉取待打开文件的代码更早执行）。
@@ -693,13 +711,24 @@ fn watch_doc(
     watchers.remove(&label);
   }
 
-  // 去抖：一次外部保存会连发多个事件（写入 / rename / 权限变更），
-  // 300ms 内的后续事件丢弃，前端只收到一次通知。
-  let start = Instant::now()
-    .checked_sub(Duration::from_secs(10))
-    .unwrap_or_else(Instant::now);
-  let debounce = Arc::new(Mutex::new(start));
-  let debounce_cb = debounce.clone();
+  // 去抖（trailing-edge）：一次外部保存会连发多个事件（写入 / rename / 权限
+  // 变更），由独立的静默补发线程合并成一次通知。旧实现是「首个立即发、
+  // 300ms 内的后续丢弃」——外部编辑器紧接第一发之后的真实改动会被漏掉，
+  // 界面停在旧内容直到下一次事件。
+  let (event_tx, event_rx) = std::sync::mpsc::channel::<()>();
+  let emit_window = window.clone();
+
+  // 分离式线程：句柄立即 drop（detached），线程靠「发送端关闭」自行退出
+  let _ = std::thread::spawn(move || {
+    while event_rx.recv().is_ok() {
+      if !wait_until_quiet(&event_rx, WATCH_DEBOUNCE) {
+        break; // 发送端已 drop：watcher 被移除，线程收工
+      }
+      if let Err(e) = emit_window.emit("doc-external-changed", ()) {
+        log::warn!("[NoteMark] emit doc-external-changed failed: {e}");
+      }
+    }
+  });
 
   let mut watcher = RecommendedWatcher::new(
     move |res: Result<Event, notify::Error>| {
@@ -717,17 +746,8 @@ fn watch_doc(
         EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_) => {}
         _ => return,
       }
-      let Ok(mut last) = debounce_cb.lock() else {
-        return;
-      };
-      if last.elapsed() < Duration::from_millis(300) {
-        return;
-      }
-      *last = Instant::now();
-      drop(last); // 先放锁再 emit，避免回调期间长时间持锁
-      if let Err(e) = window.emit("doc-external-changed", ()) {
-        log::warn!("[NoteMark] emit doc-external-changed failed: {e}");
-      }
+      // 时间判断都在静默补发线程里做，回调只负责把合格事件递过去
+      let _ = event_tx.send(());
     },
     Config::default(),
   )
@@ -1409,5 +1429,29 @@ mod tests {
     registry.set("doc-gone", Some(NOTE_A));
     let target = resolve_open_target(&registry, NOTE_A, "doc-a", |_| false);
     assert_eq!(target, OpenTarget::Open("doc-a".to_string()));
+  }
+
+  #[test]
+  fn quiet_window_merges_an_event_burst_into_one_emission() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let start = std::time::Instant::now();
+    // 模拟一次保存的事件连发：50ms 间隔连发三次
+    for _ in 0..3 {
+      tx.send(()).unwrap();
+      std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(rx.recv().is_ok()); // 外层取走首个事件
+                                // 静默期被后续事件顺延，期满返回 true；合并后通道已空
+    assert!(wait_until_quiet(&rx, Duration::from_millis(150)));
+    assert!(rx.try_recv().is_err());
+    // 返回时刻 ≈ 最后一个事件 + 静默期（至少跨过整个连发再加一次静默）
+    assert!(start.elapsed() >= Duration::from_millis(250));
+  }
+
+  #[test]
+  fn quiet_window_ends_when_the_watcher_is_dropped() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    drop(tx); // watcher 被移除，发送端关闭
+    assert!(!wait_until_quiet(&rx, Duration::from_millis(150)));
   }
 }
