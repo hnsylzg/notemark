@@ -79,7 +79,6 @@ import type {
   WorkspaceItem,
   WorkspaceListing,
 } from "@/editor/workspace";
-import { setImageBaseDir } from "@/editor/image-view";
 import {
   closeFind as closeEditorFind,
   getFindState,
@@ -137,6 +136,8 @@ import {
 } from "@/editor/clipboard-text";
 import { closeActiveMarkSource } from "@/editor/mark-source";
 import { handleSourceKeydown } from "@/editor/source-tab";
+import * as documentBackend from "@/editor/documentBackend";
+import { createDocumentSession } from "@/editor/documentSession";
 
 // 是否处于 Tauri 环境（纯浏览器 vite dev 下不调用 Tauri API）
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -153,11 +154,8 @@ let editorInstance: ReturnType<typeof createEditor> | null = null;
 
 // 文件状态
 const currentPath = ref<string | null>(null);
-// 当前文档一变就同步给后端（见 syncOpenDoc）：打开、另存为、重命名、删除、新建、
-// 恢复草稿都会落到这里，不必在各入口分别登记而漏掉其中某几条。
-watch(currentPath, (path) => {
-  void syncOpenDoc(path);
-});
+// 当前文档的登记（资源管理器双击时后端据此聚焦/开窗）由 documentSession 的
+// setPath 统一同步给后端，见下方 session 创建处。
 const displayName = ref<string>("untitled");
 /**
  * 最后一次保存/加载时的内容快照，用于判断是否有未保存修改。
@@ -181,14 +179,11 @@ const rawContent = ref<string>(INITIAL_CONTENT);
  * 为 true 时编辑器文档已是新内容，只能用 getMarkdown 序列化结果展示。
  * 打开 / 保存 / 退出源码模式后重置。
  */
-let visualEdited = false;
+const visualEdited = ref(false);
 /** 最近打开的文件列表（最近使用的排在最前，持久化在 store 中） */
 const recentFiles = ref<RecentFile[]>([]);
-/** 每个窗口独立保存恢复草稿，避免多窗口互相覆盖 */
+/** 每个窗口独立保存恢复草稿，避免多窗口互相覆盖（定时器与写入串行化在 documentSession） */
 let recoveryScope = "browser";
-let recoveryTimer: number | null = null;
-let recoveryWrite: Promise<void> = Promise.resolve();
-let recoveryArmed = false;
 
 // 源码模式：查看/编辑 Markdown 原文（WYSIWYG ⇄ 源码）
 /** 是否处于源码模式 */
@@ -689,120 +684,13 @@ function onEditorChange(markdown: string, markSourceActive = false) {
   }
   if (!sourceMode.value) {
     // 可视化模式下的真实用户编辑：之后进入源码只能展示序列化结果。
-    visualEdited = true;
+    visualEdited.value = true;
   }
-  isDirty.value = markdown !== savedContent.value;
-  if (isDirty.value) {
-    scheduleRecoveryDraft();
-  } else if (recoveryArmed && savedContent.value !== null) {
-    void clearRecoveryDraftState();
-  }
+  session.setDirty(markdown !== savedContent.value);
   // 标题增删/改名后刷新大纲（内部节流，避免每次按键都遍历文档）
   scheduleHeadingRefresh();
   // 查找栏打开时同步结果数：编辑会改变匹配位置，插件已重算，这里只取结果
   if (findOpen.value && !sourceMode.value) syncFindState();
-}
-
-function queueRecoveryWrite(task: () => Promise<void>): Promise<void> {
-  recoveryWrite = recoveryWrite.catch(() => undefined).then(task);
-  return recoveryWrite;
-}
-
-function cancelRecoveryTimer(): void {
-  if (recoveryTimer !== null) {
-    window.clearTimeout(recoveryTimer);
-    recoveryTimer = null;
-  }
-}
-
-/** 编辑停顿 800ms 后持久化恢复草稿，写入串行化以避免与保存清理竞态。 */
-function scheduleRecoveryDraft(): void {
-  if (!isTauri || !editorInstance) return;
-  cancelRecoveryTimer();
-  recoveryTimer = window.setTimeout(() => {
-    recoveryTimer = null;
-    if (!editorInstance || !isDirty.value) return;
-    recoveryArmed = true;
-    const content = getCurrentContent();
-    const draft = {
-      path: currentPath.value,
-      name: displayName.value,
-      content,
-      savedAt: Date.now(),
-    };
-    void queueRecoveryWrite(async () => {
-      try {
-        await saveRecoveryDraft(recoveryScope, draft);
-      } catch (err) {
-        console.warn("[NoteMark] save recovery draft failed:", err);
-      }
-    });
-  }, 800);
-}
-
-/** 清掉当前窗口的恢复草稿；排队执行以保证晚到的写入不能复活草稿。 */
-function clearRecoveryDraftState(): Promise<void> {
-  cancelRecoveryTimer();
-  recoveryArmed = false;
-  if (!isTauri) return Promise.resolve();
-  return queueRecoveryWrite(() => clearRecoveryDraft(recoveryScope));
-}
-
-function formatRecoveryTime(timestamp: number): string {
-  try {
-    return new Date(timestamp).toLocaleString("zh-CN", { hour12: false });
-  } catch {
-    return "未知时间";
-  }
-}
-
-/**
- * 启动时恢复本窗口上次异常退出前的草稿。
- * 恢复后的基准仍指向磁盘版本；只有保存成功后才会清除恢复草稿。
- */
-async function maybeRestoreRecoveryDraft(): Promise<void> {
-  if (!isTauri || !editorInstance) return;
-  const draft = await loadRecoveryDraft(recoveryScope);
-  if (!draft || !draft.content) return;
-
-  const restore = await askConfirm(
-    `检测到 ${formatRecoveryTime(draft.savedAt)} 自动保存的「${draft.name}」草稿。是否恢复？`,
-    "恢复草稿"
-  );
-  if (!restore) {
-    await clearRecoveryDraftState();
-    return;
-  }
-
-  if (draft.path) {
-    // 上次会话的路径在重启后不再默认受信任；草稿正文仍可恢复，
-    // 原路径若无法授权，则按“文件已移动”处理并在保存时重新选择位置。
-    await grantPathAccess(draft.path).catch(() => undefined);
-  }
-  currentPath.value = draft.path;
-  setImageBaseDir(draft.path);
-  updateTitle(draft.name || "untitled");
-  rawContent.value = draft.content;
-  visualEdited = false;
-  await setMarkdown(editorInstance, draft.content);
-  await nextTick();
-
-  fileMissing.value = draft.path ? !(await pathExists(draft.path)) : false;
-  if (draft.path && !fileMissing.value) {
-    try {
-      savedContent.value = normalizeMarkdown(await readMarkdownFile(draft.path));
-    } catch {
-      savedContent.value = null;
-      fileMissing.value = true;
-    }
-  } else {
-    savedContent.value = null;
-  }
-  isDirty.value = true;
-  syncSourceDraft();
-  refreshHeadings();
-  if (draft.path) await startWatching(draft.path);
-  scheduleRecoveryDraft();
 }
 
 // ==================== 源码模式 ====================
@@ -870,16 +758,11 @@ function exitSourceMode() {
   const caretY = el && el.value.length > 0 ? measureTextareaCaretY(el, el.selectionStart) : null;
   // 用户编辑后的草稿成为新的原文基线（保留排版）。
   rawContent.value = sourceDraft.value;
-  visualEdited = false;
+  visualEdited.value = false;
   setMarkdown(editor, sourceDraft.value);
   sourceMode.value = false;
   nextTick(() => {
-    isDirty.value = getMarkdown(editor) !== savedContent.value;
-    if (isDirty.value) {
-      scheduleRecoveryDraft();
-    } else if (recoveryArmed && savedContent.value !== null) {
-      void clearRecoveryDraftState();
-    }
+    session.setDirty(getMarkdown(editor) !== savedContent.value);
     if (from != null && sourceDraft.value) {
       if (to != null && to !== from) {
         setSelectionByMarkdownOffsets(editor, sourceDraft.value, from, to, caretY);
@@ -903,9 +786,7 @@ function toggleSourceMode() {
 /** 源码 textarea 输入：更新草稿与脏标记 */
 function onSourceInput(e: Event) {
   sourceDraft.value = (e.target as HTMLTextAreaElement).value;
-  isDirty.value = sourceDraft.value !== savedContent.value;
-  if (isDirty.value) scheduleRecoveryDraft();
-  else if (recoveryArmed && savedContent.value !== null) void clearRecoveryDraftState();
+  session.setDirty(sourceDraft.value !== savedContent.value);
   // 查找栏打开时重算匹配：以光标为锚点，边输入边跟随结果
   if (findOpen.value) syncSourceFind();
   void nextTick(syncSourceGutterScroll);
@@ -1044,7 +925,7 @@ function getVisualContent(): string {
   // 内部 debounce），打字后立即切源码 / 打开文件后立即输入时可能尚未置位，会漏掉
   // 刚输入的内容。docEqualsBaseline 是同步判据（当前文档是否偏离 rawContent 基线），
   // 与 visualEdited 取或：任何时刻切换源码模式都能拿到最新编辑，不会丢字。
-  const edited = visualEdited || !docEqualsBaseline(editorInstance, rawContent.value);
+  const edited = visualEdited.value || !docEqualsBaseline(editorInstance, rawContent.value);
   if (edited) {
     return mergeMarkdown(rawContent.value, getMarkdown(editorInstance));
   }
@@ -1182,37 +1063,8 @@ function stemRange(name: string): [number, number] {
   return [0, (match?.[1] ?? name).length];
 }
 
-/**
- * 有未保存修改时先询问处理方式。
- * @returns 是否允许继续后续操作；用户取消或保存失败时返回 false
- */
-async function confirmDiscardIfDirty(): Promise<boolean> {
-  if (!needsSave.value) return true;
-  const action = await askSaveConfirm("当前文档有未保存的修改，是否先保存？");
-  if (action === "cancel") return false;
-  if (action === "save") return await handleSave();
-  return true;
-}
+// ==================== 外部修改检测 / 文档会话 ====================
 
-// ==================== 外部修改检测 ====================
-
-/**
- * 上次与磁盘同步（打开 / 保存 / 重新加载）时的文件 mtime（毫秒）。
- *
- * 后端的 watch_doc 只负责通知「这个文件有动静了」——它监听的是目录，
- * 同目录其它文件、权限变更、读取访问都会产生事件。是否真的变了，
- * 由这里比对 mtime 最终确认。
- */
-let lastSyncedMtime: number | null = null;
-/** 事件处理的重入保护（后端已去抖，这里是双保险） */
-let externalHandling = false;
-/**
- * 我们自己的保存同样会触发监听，这个时刻之前的通知一律忽略。
- * 由 handleSave 在写盘前设置。
- */
-let suppressExternalUntil = 0;
-/** 取消后端事件监听的句柄（onBeforeUnmount 中调用） */
-let unlistenExternal: (() => void) | null = null;
 /**
  * 当前文件是否已被外部删除 / 移动走（stat 不到即视为此状态）。
  *
@@ -1221,278 +1073,84 @@ let unlistenExternal: (() => void) | null = null;
  * 保存时弹出预填原名的「另存为」对话框，由用户确认写到哪里。
  */
 const fileMissing = ref(false);
+
+/**
+ * 文档会话：打开 / 新建 / 保存 / 外部修改检测 / 恢复草稿 / 已打开文档登记。
+ * 逻辑在 documentSession.ts（不依赖 Vue，有单元测试），这里只注入
+ * 界面回调与 Tauri 能力；文档状态直接复用上面的 ref（会话按单元格读写）。
+ * 会话在 path 变化时统一把登记同步给后端（lib.rs 的 OpenDocs）。
+ */
+const session = createDocumentSession(
+  {
+    path: currentPath,
+    name: displayName,
+    savedContent,
+    isDirty,
+    rawContent,
+    visualEdited,
+    fileMissing,
+  },
+  {
+    isTauri,
+    getEditor: () => editorInstance,
+    getContent: getCurrentContent,
+    normalize: normalizeMarkdown,
+    syncSourceDraft,
+    refreshHeadings,
+    updateTitle,
+    nextTick: () => nextTick(),
+    syncWorkspaceToFile,
+    newFile,
+    askSaveConfirm,
+    askConfirm,
+    alert,
+    grantPathAccess,
+    readMarkdownFile,
+    pathExists,
+    openFile,
+    saveFile,
+    pushRecentFile: async (path, name) => {
+      recentFiles.value = await pushRecentFile({ path, name });
+    },
+    removeRecentFile: async (path) => {
+      recentFiles.value = await removeRecentFile(path);
+    },
+    watchDoc: documentBackend.watchDoc,
+    unwatchDoc: documentBackend.unwatchDoc,
+    registerOpenDoc: documentBackend.registerOpenDoc,
+    unregisterOpenDoc: documentBackend.unregisterOpenDoc,
+    subscribeExternalChange: documentBackend.subscribeExternalChange,
+    getFileMtime: documentBackend.getFileMtime,
+    getRecoveryScope: () => recoveryScope,
+    loadRecoveryDraft: () => loadRecoveryDraft(recoveryScope),
+    saveRecoveryDraft: (draft) => saveRecoveryDraft(recoveryScope, draft),
+    clearRecoveryDraft: () => clearRecoveryDraft(recoveryScope),
+  }
+);
+
 /**
  * 是否需要提醒保存：有未保存修改，或文件已被外部删除
  *（后者内容只存在于内存，关掉就没了，因此同样要提示）。
  */
-const needsSave = computed(() => isDirty.value || fileMissing.value);
-
-/** 取文件 mtime（毫秒）；文件不存在 / 无权限 / 非 Tauri 时返回 null */
-async function getFileMtime(path: string): Promise<number | null> {
-  try {
-    const { stat } = await import("@tauri-apps/plugin-fs");
-    const info = await stat(path);
-    const t = info.mtime;
-    if (t instanceof Date) return t.getTime();
-    if (typeof t === "number") return t;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/** 重新从磁盘读取当前文件并载入编辑器（即放弃编辑器内的改动） */
-async function reloadFromDisk(path: string) {
-  const content = await readMarkdownFile(path);
-  const name = path.split(/[\\/]/).pop() || path;
-  // 静默重载（外部改动 / 保存后回灌）不该把用户正在写的位置弄丢：保留光标
-  await loadFileIntoEditor(path, name, content, { keepCaret: true });
-}
-
-/** 让后端监听当前文档（切换文档时重复调用即可，后端会先停掉上一个） */
-async function startWatching(path: string) {
-  if (!isTauri) return;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("watch_doc", { path });
-    // 订阅完成后后端可能补发一次初始事件（自身写盘 / 重订阅都会触发）。
-    // 在写盘后一连串 await（扫描目录、写最近文件、取 mtime）之后才到这里，
-    // 之前设置的静默期很可能已过期——这里再静默一小段，否则「保存完光标
-    // 跳到文末脚注」这类自家事件会被当成外部改动触发重载。
-    suppressExternalUntil = Math.max(suppressExternalUntil, Date.now() + 2000);
-  } catch (e) {
-    console.warn("[NoteMark] watch_doc failed:", e);
-  }
-}
-
-/** 停止后端监听（组件卸载 / 关闭文档） */
-async function stopWatching() {
-  if (!isTauri) return;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    await invoke("unwatch_doc");
-  } catch (e) {
-    console.warn("[NoteMark] unwatch_doc failed:", e);
-  }
-}
-
-/**
- * 后端通知「当前文档在外部被改动」后的处理。
- *
- * 与 VSCode / Typora / Obsidian 保持一致：
- * - 自己【没有】未保存的编辑 → 直接静默重新加载，一个窗都不弹；
- * - 自己【有】未保存的编辑 → 才提示，否则重新加载等于把正在写的内容扔掉。
- *
- * 静默跳过的几种情况：
- * - 没有打开具体文件（新建未保存）→ 无从比对；
- * - 处于自己保存后的静默期 → 那是自己的写盘造成的事件；
- * - stat 失败（文件被删 / 无权限）或 mtime 没变大 → 不是内容改动。
- */
-async function onExternalFileChanged() {
-  if (!isTauri || externalHandling) return;
-  const path = currentPath.value;
-  if (!path || lastSyncedMtime === null) return;
-  if (Date.now() < suppressExternalUntil) return;
-
-  externalHandling = true;
-  try {
-    const mtime = await getFileMtime(path);
-    // 文件被外部删除 / 移动走：只做标记，保存时弹出"另存为"让用户确认位置（同 Typora）
-    if (mtime === null) {
-      fileMissing.value = true;
-      return;
-    }
-    fileMissing.value = false; // 文件又出现了（被恢复 / 撤销删除）
-    if (mtime <= lastSyncedMtime) return;
-
-    // 没有未保存编辑：直接重载（主流编辑器的做法，不打扰）
-    if (!isDirty.value) {
-      await reloadFromDisk(path);
-      return;
-    }
-
-    // 有未保存编辑：冲突，交给用户决定
-    const name = path.split(/[\\/]/).pop() || path;
-    const action = await askSaveConfirm(
-      `文件「${name}」已在外部被修改，当前文档也有未保存的修改：保存会覆盖外部改动，不保存则放弃你的修改并重新加载。`
-    );
-    if (action === "save") {
-      await handleSave({ force: true }); // 已在冲突里确认过，不再二次询问
-      return;
-    }
-    if (action === "discard") {
-      await reloadFromDisk(path);
-      return;
-    }
-    lastSyncedMtime = mtime; // 取消：维持现状，本次不再重复提示
-  } catch (err) {
-    console.warn("[NoteMark] external change handling failed:", err);
-  } finally {
-    externalHandling = false;
-  }
-}
-
-/**
- * 把文件内容载入编辑器，并同步标题、脏标记、侧边栏与最近文件列表。
- * 「打开对话框」与「最近打开」两个入口共用这段逻辑，避免行为分叉。
- */
-async function loadFileIntoEditor(
-  path: string,
-  name: string,
-  content: string,
-  opts?: { keepCaret?: boolean }
-) {
-  if (!editorInstance) return;
-  await grantPathAccess(path);
-  currentPath.value = path;
-  fileMissing.value = false;
-  // 必须先设置图片基准目录，再渲染文档，
-  // 否则首次渲染时相对路径图片会按 WebView 页面 URL 解析导致裂图。
-  setImageBaseDir(path);
-  // 记录磁盘原文作为源码模式基线（保留用户的紧凑/宽松排版），
-  // 避免序列化在标题后等处强制补空行。
-  rawContent.value = content;
-  visualEdited = false;
-  // 静默重载（外部改动 / 保存后回灌）传 keepCaret，保留用户光标位置；
-  // 打开文件等首次载入不传，由调用方决定光标（如 focusEditorStart）。
-  await setMarkdown(editorInstance, content, { keepCaret: opts?.keepCaret });
-  updateTitle(name);
-  // 快照必须用"编辑器序列化结果"而非文件原文：
-  // setMarkdown 会触发 markdownUpdated，其回调拿到的文本是序列化结果，
-  // 若文件带 CRLF 换行等差异，与原文比较会产生误报。
-  // 等渲染完成后（且 setMarkdown 已触发 markdownUpdated 后）再重置标记。
-  await nextTick();
-  visualEdited = false;
-  if (editorInstance) {
-    savedContent.value = getMarkdown(editorInstance);
-    isDirty.value = false;
-    syncSourceDraft();
-    refreshHeadings();
-  }
-  await clearRecoveryDraftState();
-  // 侧边栏同步到该文件所在目录，文件列表即展示同级文件（同时记住该目录）
-  await syncWorkspaceToFile(path);
-  // 记入「最近打开」（写入失败仅告警，不影响已打开的文档）
-  recentFiles.value = await pushRecentFile({ path, name });
-  // 记录磁盘 mtime，作为「文件是否被外部改动」的比对基准
-  lastSyncedMtime = await getFileMtime(path);
-  // 交给后端监听该文档的外部改动（切换文档时后端会先停掉上一个）
-  await startWatching(path);
-}
-
-/**
- * 把本窗口当前显示的文档登记给后端；null 表示当前是新建的未保存文档。
- *
- * 后端（lib.rs 的 OpenDocs）据此决定：在资源管理器里双击某个 .md 时，是聚焦
- * 已经开着它的窗口，还是新开一个窗口。每个窗口只保留一条记录，所以切换文档后
- * 再次登记会顶掉原来的路径。
- */
-async function syncOpenDoc(path: string | null): Promise<void> {
-  if (!isTauri) return;
-  const label = getCurrentWebviewWindow().label;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    if (path) await invoke("register_open_doc", { path, label });
-    else await invoke("unregister_open_doc", { label });
-  } catch (e) {
-    console.warn("[NoteMark] sync open doc failed:", e);
-  }
-}
+const needsSave = computed(() => session.needsSave());
 
 async function handleOpen() {
-  if (!isTauri || !editorInstance) return;
-  if (!(await confirmDiscardIfDirty())) return;
-  try {
-    const file = await openFile();
-    if (!file) return; // 用户取消
-    await loadFileIntoEditor(file.path, file.name, file.content);
-  } catch (err) {
-    console.error("[NoteMark] open failed:", err);
-    alert(`打开失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+  await session.open();
 }
 
 /**
  * 保存文件。返回是否真正完成保存（用户取消或失败返回 false）。
  *
- * @param opts.force 跳过"文件已被外部修改"的兜底确认。由冲突对话框里
- *   用户已明确选择「保存」的路径传入，避免同一件事问两遍。
- * @param opts.saveAs 强制弹「另存为」对话框，把当前内容写为一份新文件
- *   （复制）。目标路径由用户在对话框中显式选定——即使落回原路径也视为
- *   用户主动覆盖，因此跳过下方针对原路径的外部修改兜底检查。
+ * @param opts.force 跳过"文件已被外部修改"的兜底确认（冲突对话框里已确认过）。
+ * @param opts.saveAs 强制弹「另存为」对话框，把当前内容保存为一份新文件（复制）。
  */
 async function handleSave(opts?: { force?: boolean; saveAs?: boolean }): Promise<boolean> {
-  if (!isTauri || !editorInstance) return false;
-  try {
-    const content = getCurrentContent();
-    const path = currentPath.value;
-    // 兜底：后端监听可能失效（网络盘 / 部分文件系统 / 事件丢失），而"保存"
-    // 是唯一会造成破坏的时刻，因此这里再查一次 mtime。另存为跳过该检查：
-    // 目标是新路径时与原文件外部状态无关，落回原路径时用户在对话框中
-    // 已显式确认过目标文件。
-    if (!opts?.force && !opts?.saveAs && path && lastSyncedMtime !== null) {
-      const mtime = await getFileMtime(path);
-      if (mtime !== null && mtime > lastSyncedMtime) {
-        const name = path.split(/[\\/]/).pop() || path;
-        const ok = await askConfirm(
-          `文件「${name}」已在外部被修改，保存将覆盖外部改动，是否继续？`,
-          "覆盖保存",
-          true
-        );
-        if (!ok) return false;
-      }
-    }
-    // 自己的写盘同样会触发监听，静默一小段，避免刚保存完就弹"外部已修改"
-    suppressExternalUntil = Date.now() + 2000;
-    // 文件已被外部删除时按 Typora 的做法：弹出预填原名的保存框，由用户
-    // 确认写到哪里，而不是悄悄在原路径重建。
-    const result = await saveFile(content, path, {
-      forceDialog: !!opts?.saveAs || fileMissing.value,
-      defaultPath: path ?? undefined,
-    });
-    if (!result) return false; // 用户取消
-    await grantPathAccess(result.path);
-    currentPath.value = result.path;
-    setImageBaseDir(result.path);
-    updateTitle(result.name);
-    // 脏检查基准用规范形式（markdownUpdated 回调给的是序列化结果），
-    // 否则源码模式保存紧凑排版后，退出源码会被误报为未保存修改。
-    savedContent.value = normalizeMarkdown(content);
-    isDirty.value = false;
-    fileMissing.value = false; // 内容已落盘（可能写到了新的路径）
-    // 保存的内容成为新的原文基线（源码模式下即用户草稿，排版原样保留）
-    rawContent.value = content;
-    visualEdited = false;
-    await clearRecoveryDraftState();
-    // 保存已落盘：立刻刷新 mtime 基准并延长静默期，覆盖后续一连串 await
-    // （扫目录 / 写最近文件 / 重新订阅）。否则这些操作耗时一旦超过 saveFile
-    // 前设的 2 秒静默期，自家写盘事件会被当成「外部改动」触发静默重载，
-    // 整树替换把光标冲到文末脚注（见 setMarkdown 的 keepCaret）。
-    // 先刷新基准：即便事件姗姗来迟（超过静默期），mtime 已等于新值 → 直接 return。
-    lastSyncedMtime = await getFileMtime(result.path);
-    suppressExternalUntil = Date.now() + 3000;
-    // 另存为/首次保存：侧边栏同步到新文件所在目录，使新文件出现在列表中
-    await syncWorkspaceToFile(result.path);
-    // 首次保存 / 另存为产生的新路径也应进入「最近打开」
-    recentFiles.value = await pushRecentFile({
-      path: result.path,
-      name: result.name,
-    });
-    // 路径可能已变（首次保存 / 另存为 / 文件被删后存到别处）：重新监听新路径
-    await startWatching(result.path);
-    return true;
-  } catch (err) {
-    console.error("[NoteMark] save failed:", err);
-    alert(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-    return false;
-  }
+  return session.save(opts);
 }
 
-/** 另存为：强制弹「另存为」对话框，把当前内容保存为一份新文件（复制）。
- * 落盘后的标题 / 脏标记 / 侧边栏 / 最近打开 / 文件监听等同步全部由
- * handleSave 完成，因此这里只是带 saveAs 标志转发。 */
+/** 另存为：强制弹「另存为」对话框，把当前内容保存为一份新文件（复制）。 */
 async function handleSaveAs(): Promise<boolean> {
-  return handleSave({ saveAs: true });
+  return session.saveAs();
 }
 
 // ==================== 原生拖放（图片插入 / 文档打开） ====================
@@ -1519,23 +1177,7 @@ const DROP_TEXT_EXT = /\.(md|markdown|txt)$/i;
  * 三者都要先过未保存检查，再读文件、载入编辑器。
  */
 async function openDocumentPath(path: string): Promise<void> {
-  if (!editorInstance) return;
-  if (!(await confirmDiscardIfDirty())) return;
-  const name = path.split(/[\\/]/).pop() || path;
-  try {
-    await grantPathAccess(path);
-    const content = await readMarkdownFile(path);
-    await loadFileIntoEditor(path, name, content);
-    if (isTauri) {
-      const { invoke } = await import("@tauri-apps/api/core");
-      // 窗口标题只显示软件名（Rust 已默认设为 NoteMark，这里保持一致；
-      // 文件名由底部工具栏展示，避免标题栏重复）。
-      invoke("set_window_title", { title: "NoteMark" }).catch(() => {});
-    }
-  } catch (err) {
-    console.error("[NoteMark] open file failed:", err);
-    alert(`打开失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+  await session.openPath(path);
 }
 
 async function handleFileDrop(payload: {
@@ -1643,29 +1285,9 @@ function handleFileDragOver(payload: { paths: string[]; x: number; y: number }):
   }
 }
 
+/** 新建空白文档（有未保存修改时先询问；其余同步由 documentSession 完成） */
 async function handleNew() {
-  if (!editorInstance) return;
-  if (!(await confirmDiscardIfDirty())) return;
-  setMarkdown(editorInstance, "");
-  const fresh = newFile();
-  currentPath.value = fresh.path;
-  setImageBaseDir(fresh.path);
-  updateTitle(fresh.name);
-  // 新文档的原文基线为空，渲染完成后重建序列化基线。
-  rawContent.value = "";
-  visualEdited = false;
-  // 与打开文件一致：等渲染完成后用序列化结果作为脏检查基准
-  await nextTick();
-  visualEdited = false;
-  if (editorInstance) {
-    savedContent.value = getMarkdown(editorInstance);
-    isDirty.value = false;
-    syncSourceDraft();
-    refreshHeadings();
-    // 焦点还停在工具栏按钮上，交给编辑区，用户可以直接开始输入
-    focusEditorStart(editorInstance);
-  }
-  await clearRecoveryDraftState();
+  await session.newDocument();
 }
 
 // ==================== 侧边栏（文件列表 + 大纲） ====================
@@ -1784,16 +1406,7 @@ async function handleGoParent() {
 /** 从侧边栏打开文件（有未保存修改时先询问，与「打开」保持一致） */
 async function handleSidebarOpenFile(path: string) {
   if (!isTauri || !editorInstance) return;
-  if (!(await confirmDiscardIfDirty())) return;
-  try {
-    await grantPathAccess(path);
-    const content = await readMarkdownFile(path);
-    const name = path.split(/[\\/]/).pop() || path;
-    await loadFileIntoEditor(path, name, content);
-  } catch (err) {
-    console.error("[NoteMark] sidebar open file failed:", err);
-    alert(`打开失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+  await session.openPath(path);
 }
 
 /** 立即重新收集大纲数据 */
@@ -1899,11 +1512,9 @@ async function renameFileItem(item: WorkspaceItem) {
   }
   try {
     await renamePath(item.path, target);
-    // 重命名的是当前打开的文件：同步路径与标题（内容不变，脏标记不受影响）
+    // 重命名的是当前打开的文件：同步路径、标题与后端登记（内容不变，脏标记不受影响）
     if (currentPath.value === item.path) {
-      currentPath.value = target;
-      setImageBaseDir(target);
-      updateTitle(newName);
+      session.onRenamed(target, newName);
     }
     await refreshWorkspace(workspaceDir.value);
   } catch (err) {
@@ -1929,10 +1540,7 @@ async function deleteFileItem(item: WorkspaceItem) {
     await trashPath(item.path);
     if (currentPath.value === item.path) {
       // 内容仍在编辑器里，但已没有对应文件：退回未保存状态，提醒用户另存
-      currentPath.value = null;
-      setImageBaseDir(null);
-      updateTitle("untitled");
-      isDirty.value = true;
+      session.forgetFile("untitled");
     }
     await refreshWorkspace(workspaceDir.value);
   } catch (err) {
@@ -2105,9 +1713,7 @@ async function srcReplaceOne() {
   const draft = sourceDraft.value;
   const next = draft.slice(0, m.from) + findReplacement.value + draft.slice(m.to);
   sourceDraft.value = next;
-  isDirty.value = next !== savedContent.value;
-  if (isDirty.value) scheduleRecoveryDraft();
-  else if (recoveryArmed && savedContent.value !== null) void clearRecoveryDraftState();
+  session.setDirty(next !== savedContent.value);
   const caret = m.from + findReplacement.value.length;
   // 等 textarea 的 value 随 draft 更新后再设置选区，否则会被重置。
   // caret 是源码原文坐标，textarea 需要归一化坐标
@@ -2134,9 +1740,7 @@ async function srcReplaceAll() {
   }
   out += draft.slice(cursor);
   sourceDraft.value = out;
-  isDirty.value = out !== savedContent.value;
-  if (isDirty.value) scheduleRecoveryDraft();
-  else if (recoveryArmed && savedContent.value !== null) void clearRecoveryDraftState();
+  session.setDirty(out !== savedContent.value);
   await nextTick();
   syncSourceFind();
 }
@@ -2297,22 +1901,7 @@ async function runSaveAs() {
 async function openRecentFile(path: string) {
   recentMenuOpen.value = false;
   if (!isTauri || !editorInstance) return;
-  if (path === currentPath.value) return; // 已在编辑该文件，无需重复加载
-  if (!(await confirmDiscardIfDirty())) return;
-  try {
-    if (!(await pathExists(path))) {
-      alert("该文件已不存在或已被移动，已从最近打开列表中移除。");
-      recentFiles.value = await removeRecentFile(path);
-      return;
-    }
-    // 走与侧边栏一致的读取路径（UTF-8 优先，GBK 回退）
-    const content = await readMarkdownFile(path);
-    const name = path.split(/[\\/]/).pop() || path;
-    await loadFileIntoEditor(path, name, content);
-  } catch (err) {
-    console.error("[NoteMark] open recent file failed:", err);
-    alert(`打开失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+  await session.openRecent(path);
 }
 
 /** 清空最近打开列表 */
@@ -2682,7 +2271,7 @@ onMounted(() => {
             isDirty.value = false;
             // 原文基线对齐初始内容（为空文档，无序列化差异问题）
             rawContent.value = INITIAL_CONTENT;
-            visualEdited = false;
+            visualEdited.value = false;
             // 初始文档也可能含标题（示例内容/上次加载），补一次大纲收集
             refreshHeadings();
           }
@@ -2701,7 +2290,7 @@ onMounted(() => {
               if (path) {
                 await openDocumentPath(path);
               } else {
-                await maybeRestoreRecoveryDraft();
+                await session.restoreRecoveryDraft();
               }
             } catch (e) {
               console.warn("[NoteMark] startup document restore failed:", e);
@@ -2811,7 +2400,7 @@ onMounted(() => {
               if (!saved) return; // 保存被取消/失败，留在当前窗口
             }
             if (action === "discard") {
-              await clearRecoveryDraftState();
+              await session.clearRecoveryDraft();
             }
             webview?.destroy(); // 保存成功或选择不保存：真正关闭窗口
           } catch (err) {
@@ -2820,19 +2409,9 @@ onMounted(() => {
           }
         });
 
-        // 后端文件监听：外部程序改动当前文档时收到通知（见 onExternalFileChanged）
-        import("@tauri-apps/api/event")
-          .then(({ listen }) =>
-            listen("doc-external-changed", () => {
-              void onExternalFileChanged();
-            })
-          )
-          .then((fn) => {
-            unlistenExternal = fn;
-          })
-          .catch((e) =>
-            console.warn("[NoteMark] listen doc-external-changed failed:", e)
-          );
+        // 后端文件监听：外部程序改动当前文档时收到通知（session.handleExternalChange）。
+        // 停止订阅在 onBeforeUnmount 的 session.dispose() 里统一完成。
+        void session.watchExternalChanges();
       })
       .catch((e) => console.error("[NoteMark] webview init failed:", e));
   } else {
@@ -2903,14 +2482,11 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointerdown", markStartupInteraction, true);
   window.removeEventListener("keydown", markStartupInteraction, true);
   window.removeEventListener("contextmenu", markStartupInteraction, true);
-  cancelRecoveryTimer();
   window.removeEventListener("keydown", onKeydown);
   document.removeEventListener("click", onDocumentClick);
   window.removeEventListener("beforeunload", onBeforeUnload);
-  // 停止外部修改检测：取消事件监听 + 让后端停掉文件监听
-  unlistenExternal?.();
-  unlistenExternal = null;
-  void stopWatching();
+  // 停止文档会话：取消外部修改监听与恢复草稿定时器，让后端停掉文件监听
+  session.dispose();
   // 清理大纲刷新节流定时器，避免卸载后仍触发回调
   if (headingTimer !== null) {
     clearTimeout(headingTimer);
