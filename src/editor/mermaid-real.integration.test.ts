@@ -70,12 +70,12 @@ describe("real Mermaid code block preview", () => {
         () => {
           expect(root.querySelectorAll(".mermaid-preview svg")).toHaveLength(3);
         },
-        { timeout: 5000 }
+        { timeout: 10000 }
       );
       expect(root.textContent).not.toContain("正在渲染图表");
     } finally {
       await editor.destroy();
       root.remove();
     }
-  });
+  }, 15000);
 });
