@@ -19,9 +19,59 @@ mod persistence;
 /// 这里先按窗口 label 存起来，等前端 ready 后自己取走。
 struct PendingFiles(Mutex<HashMap<String, String>>);
 
-/// 已打开文档的窗口映射（path 小写 -> 窗口 label）。
+/// 各窗口当前显示的文档，按登记先后排列，一个窗口只保留一条。
+///
+/// 只负责记录「哪个窗口正显示哪个文件」，查重与开窗去向见 `resolve_open_target`。
+#[derive(Default)]
+struct OpenDocRegistry {
+  entries: Vec<WindowDoc>,
+}
+
+/// 登记表里的一条：某个窗口当前显示的文档。
+struct WindowDoc {
+  label: String,
+  /// 文档路径（已转小写，比较时忽略大小写）；`None` 表示新建的未保存文档。
+  path: Option<String>,
+}
+
+/// 前端登记的各窗口当前文档（见 `OpenDocRegistry`）。
 /// 用于重复双击同一文件时聚焦既有窗口，而不是再开一个内容相同的窗口。
-struct OpenDocs(Mutex<HashMap<String, String>>);
+struct OpenDocs(Mutex<OpenDocRegistry>);
+
+impl OpenDocRegistry {
+  /// 登记或更新某个窗口的当前文档；`None` 表示新建的未保存文档。
+  fn set(&mut self, label: &str, path: Option<&str>) {
+    let path = path.map(|value| value.to_lowercase());
+    let existing = self.entries.iter().position(|entry| entry.label == label);
+    match existing {
+      Some(index) => self.entries[index].path = path,
+      None => self.entries.push(WindowDoc {
+        label: label.to_string(),
+        path,
+      }),
+    }
+  }
+
+  fn remove(&mut self, label: &str) {
+    self.entries.retain(|entry| entry.label != label);
+  }
+
+  /// 正在显示该文件的窗口；`path` 须已转小写。
+  /// 多个窗口各自通过「打开」载入了同一文件时，取条目顺序里的最后一个。
+  fn label_showing(&self, path: &str) -> Option<&str> {
+    self
+      .entries
+      .iter()
+      .rev()
+      .find(|entry| entry.path.as_deref() == Some(path))
+      .map(|entry| entry.label.as_str())
+  }
+
+  /// 前端是否登记过该窗口的当前文档。
+  fn is_reported(&self, label: &str) -> bool {
+    self.entries.iter().any(|entry| entry.label == label)
+  }
+}
 
 /// 各窗口正在监听的文档监听器（窗口 label -> watcher）。
 ///
@@ -62,8 +112,9 @@ fn pick_md_path(args: &[String]) -> Option<String> {
 
 /// 由文件路径派生稳定的窗口 label。
 ///
-/// 同一文件重复双击时聚焦已有窗口，而不是开出两个内容相同的窗口；
 /// 同一文件复用同一 label，SQLite 窗口状态也按 label 恢复。
+/// 派生出的 label 若已被别的窗口占用（那个窗口后来切到了其他文档），
+/// 调用方会改用加序号的 label，见 `resolve_open_target`。
 fn window_label_for(path: &str) -> String {
   let mut hasher = DefaultHasher::new();
   path.to_lowercase().hash(&mut hasher);
@@ -76,14 +127,24 @@ fn take_window_file(label: String, state: tauri::State<PendingFiles>) -> Option<
   state.0.lock().ok()?.remove(&label)
 }
 
-/// 注册当前窗口已打开的文档，使重复双击同一文件时聚焦本窗口而非重复开窗口。
+/// 前端调用：登记本窗口当前显示的文档，使重复双击同一文件时聚焦本窗口而非重复开窗口。
 ///
-/// `open_in_new_window` 据此查重：双击已打开文件的关联项会 `set_focus` 既有窗口。
-/// 用 path 小写做 key，忽略大小写 / 斜杠差异（同文件在不同表述下视为同一份）。
+/// 一个窗口只保留一条记录：窗口内切换文档（打开 / 另存为 / 重命名）后再次登记，
+/// 会顶掉它原先的路径，不留下指向「已不显示该文件的窗口」的失效条目。
+/// 路径转小写做比较，忽略大小写差异。
 #[tauri::command]
 fn register_open_doc(path: String, label: String, state: tauri::State<OpenDocs>) {
   if let Ok(mut docs) = state.0.lock() {
-    docs.insert(path.to_lowercase(), label);
+    docs.set(&label, Some(path.as_str()));
+  }
+}
+
+/// 前端调用：本窗口切到了新建的未保存文档（不对应任何文件）。
+/// 之后双击它原先打开的文件会新开窗口，而不是聚焦这个已不显示该文件的窗口。
+#[tauri::command]
+fn unregister_open_doc(label: String, state: tauri::State<OpenDocs>) {
+  if let Ok(mut docs) = state.0.lock() {
+    docs.set(&label, None);
   }
 }
 
@@ -690,29 +751,79 @@ fn unwatch_doc(window: tauri::WebviewWindow, state: tauri::State<DocWatchers>) {
   }
 }
 
-/// 在新窗口打开指定文件；该文件的窗口若已存在则直接聚焦。
-/// `label` 由调用方按路径派生（window_label_for），保证与 PendingFiles 的 key
-/// 一致，前端取走时也用同一 label 去 State 里拉取该文件。
-fn open_in_new_window(app: &tauri::AppHandle, label: &str, path: &str) {
-  // 该文件已在某窗口打开（含主窗口 "main"）则聚焦，避免重复开内容相同的窗口
-  if let Ok(docs) = app.state::<OpenDocs>().0.lock() {
-    if let Some(existing) = docs.get(&path.to_lowercase()) {
-      if let Some(win) = app.get_webview_window(existing) {
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-        return;
-      }
+/// 双击某个文件时的去向：聚焦已有窗口，或用给定的 label 新开窗口。
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+  Focus(String),
+  Open(String),
+}
+
+/// 决定应用已在运行时、在资源管理器里双击 `path` 的去向。
+///
+/// - 有窗口正显示该文件：聚焦它，不再开内容相同的窗口。
+/// - 按路径派生的 `base_label` 已有窗口，但前端还没登记过它的当前文档：
+///   那个窗口正要打开的就是这个文件（建窗到前端登记之间的竞态，比如连点两次），
+///   聚焦即可。
+/// - 派生 label 被已切到其他文档（或新建了空白文档）的窗口占用：Tauri 不允许
+///   窗口同名，改用加序号的 label（`doc-xxxx-1`）新开窗口。
+///
+/// `window_exists`：该 label 的窗口当前是否存在。
+fn resolve_open_target(
+  registry: &OpenDocRegistry,
+  path: &str,
+  base_label: &str,
+  window_exists: impl Fn(&str) -> bool,
+) -> OpenTarget {
+  if let Some(label) = registry.label_showing(&path.to_lowercase()) {
+    if window_exists(label) {
+      return OpenTarget::Focus(label.to_string());
     }
   }
-  // 按派生 label 查（doc-xxx 窗口之间重复）
-  if let Some(win) = app.get_webview_window(label) {
-    let _ = win.unminimize();
-    let _ = win.set_focus();
-    return;
+  let mut candidate = base_label.to_string();
+  let mut suffix = 0;
+  while window_exists(&candidate) {
+    if !registry.is_reported(&candidate) {
+      return OpenTarget::Focus(candidate);
+    }
+    suffix += 1;
+    candidate = format!("{base_label}-{suffix}");
   }
+  OpenTarget::Open(candidate)
+}
+
+/// 在新窗口打开指定文件；已有窗口正显示（或正要打开）该文件时直接聚焦。
+///
+/// `base_label` 由调用方按路径派生（window_label_for），被占用时会换成加序号的
+/// label（见 `resolve_open_target`）。最终使用的 label 即 PendingFiles 的 key，
+/// 前端用自己窗口的 label 去 State 里拉取该文件。
+fn open_in_new_window(app: &tauri::AppHandle, base_label: &str, path: &str) {
+  let unregistered = OpenDocRegistry::default();
+  let target = {
+    // State 的 Deref 借用的是它自己，先绑定到变量，锁的借用才能延续到后面的语句
+    let state = app.state::<OpenDocs>();
+    let docs = state.0.lock();
+    // 登记表的锁若已损坏，按「没有任何窗口开着文档」处理：照常新开窗口，不影响打开文件
+    let registry = match &docs {
+      Ok(docs) => &**docs,
+      Err(_) => &unregistered,
+    };
+    resolve_open_target(registry, path, base_label, |label| {
+      app.get_webview_window(label).is_some()
+    })
+  };
+  let label = match target {
+    OpenTarget::Focus(label) => {
+      if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+      }
+      return;
+    }
+    OpenTarget::Open(label) => label,
+  };
 
   if let Ok(mut pending) = app.state::<PendingFiles>().0.lock() {
-    pending.insert(label.to_string(), path.to_string());
+    pending.insert(label.clone(), path.to_string());
   }
 
   // 窗口标题只显示软件名，文件名由前端底部工具栏展示，避免重复。
@@ -762,7 +873,7 @@ pub fn run() {
 
   tauri::Builder::default()
     .manage(PendingFiles(Mutex::new(HashMap::new())))
-    .manage(OpenDocs(Mutex::new(HashMap::new())))
+    .manage(OpenDocs(Mutex::new(OpenDocRegistry::default())))
     .manage(DocWatchers(Mutex::new(HashMap::new())))
     .manage(WindowGeometries(Mutex::new(HashMap::new())))
     // 第二个进程：把文件路径交给已运行的实例开新窗口，本进程随即退出。
@@ -780,9 +891,9 @@ pub fn run() {
       if let Some(path) = pick_md_path(&argv) {
         let _ = grant_path_access_impl(app, std::path::Path::new(&path));
         let label = window_label_for(&path);
-        if let Ok(mut pending) = app.state::<PendingFiles>().0.lock() {
-          pending.insert(label.clone(), path.clone());
-        }
+        // 待打开的文件由 open_in_new_window 在确定最终 label 之后才登记。
+        // 这里若提前按派生 label 写入，走到「聚焦已有窗口」的分支时就会留下
+        // 一条永远没人取走的记录。
         tauri::async_runtime::spawn(async move {
           let task = handle.clone();
           let window_handle = task.clone();
@@ -843,11 +954,10 @@ pub fn run() {
       if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
         save_window_state(window);
       }
-      // 窗口关闭时从 OpenDocs 移除其登记项，避免留下指向已销毁窗口的失效条目
-      // （否则重复双击同一文件会命中失效 label，又落到「再开一个窗口」的分支）。
+      // 窗口关闭时移除它的登记，避免登记表里留着已销毁窗口的条目
       if matches!(event, tauri::WindowEvent::Destroyed) {
         if let Ok(mut docs) = window.state::<OpenDocs>().0.lock() {
-          docs.retain(|_, v| v != window.label());
+          docs.remove(window.label());
         }
       }
       // 拖放统一由原生层接管，把「真实路径 + 落点坐标」转发给前端。
@@ -927,6 +1037,7 @@ pub fn run() {
       reveal_authorized_path,
       take_window_file,
       register_open_doc,
+      unregister_open_doc,
       set_window_title,
       watch_doc,
       unwatch_doc
@@ -949,7 +1060,20 @@ fn trash_delete(app: tauri::AppHandle, path: String) -> Result<(), String> {
   trash::delete(&path).map_err(|e| e.to_string())
 }
 
+/// 导出 PDF 的 command：只负责把耗时工作交给阻塞线程池。
+///
+/// 浏览器打印要等好几秒，而同步 command 是在主线程上执行的：原地等待期间，
+/// 所有窗口都拖不动、关不掉。声明成 async 并用 spawn_blocking 之后，主线程
+/// 照常处理窗口消息；前端仍然 await 这次调用，拿到的结果和报错与原来一致。
+#[tauri::command]
+async fn export_pdf(app: tauri::AppHandle, html: String, pdf_path: String) -> Result<(), String> {
+  tauri::async_runtime::spawn_blocking(move || export_pdf_blocking(&app, &html, &pdf_path))
+    .await
+    .map_err(|error| format!("PDF 导出任务失败: {error}"))?
+}
+
 /// 用系统浏览器（Edge / Chrome）以无头模式把 HTML 打印成 PDF。
+/// 运行在阻塞线程池上，见 `export_pdf`。
 ///
 /// 先写临时 HTML，再交给浏览器 --print-to-pdf 输出，属于静默导出（无弹窗）。
 /// 失败时返回错误文本，由前端直接提示用户重试。
@@ -958,10 +1082,9 @@ fn trash_delete(app: tauri::AppHandle, path: String) -> Result<(), String> {
 /// "先退出、后写盘"），因此退出后轮询一小段时间再判定，避免误判"未生成文件"
 /// 而误报失败。每次调用使用独立 user-data-dir，避免重复 / 并发导出时默认
 /// profile 锁竞争导致偶发失败。
-#[tauri::command]
-fn export_pdf(app: tauri::AppHandle, html: String, pdf_path: String) -> Result<(), String> {
-  let pdf_target = std::path::Path::new(&pdf_path);
-  if !is_path_allowed(&app, pdf_target) {
+fn export_pdf_blocking(app: &tauri::AppHandle, html: &str, pdf_path: &str) -> Result<(), String> {
+  let pdf_target = std::path::Path::new(pdf_path);
+  if !is_path_allowed(app, pdf_target) {
     return Err("PDF 导出路径不在当前授权范围内".to_string());
   }
   let html_path = std::env::temp_dir().join(format!(
@@ -1210,5 +1333,81 @@ mod tests {
     assert!(bounds_match_maximized_size(1920, 1040, 1920, 1080));
     assert!(bounds_match_maximized_size(1930, 1080, 1920, 1080));
     assert!(!bounds_match_maximized_size(1000, 720, 1920, 1080));
+  }
+
+  #[test]
+  fn open_doc_registry_keeps_one_entry_per_window() {
+    let mut registry = OpenDocRegistry::default();
+    registry.set("doc-a", Some(r"E:\Notes\A.md"));
+    assert_eq!(registry.label_showing(r"e:\notes\a.md"), Some("doc-a"));
+
+    // 同一窗口切到别的文档：原路径的登记被顶掉，不留下失效条目
+    registry.set("doc-a", Some(r"E:\Notes\B.md"));
+    assert_eq!(registry.label_showing(r"e:\notes\a.md"), None);
+    assert_eq!(registry.label_showing(r"e:\notes\b.md"), Some("doc-a"));
+
+    // 新建的未保存文档：窗口仍算「已登记」，但不对应任何文件
+    registry.set("doc-a", None);
+    assert!(registry.is_reported("doc-a"));
+    assert_eq!(registry.label_showing(r"e:\notes\b.md"), None);
+
+    registry.remove("doc-a");
+    assert!(!registry.is_reported("doc-a"));
+  }
+
+  const NOTE_A: &str = r"E:\Notes\A.md";
+  const NOTE_B: &str = r"E:\Notes\B.md";
+
+  #[test]
+  fn double_click_focuses_the_window_showing_the_file() {
+    // 主窗口的 label 与路径没有派生关系，只能靠前端登记找到它
+    let mut registry = OpenDocRegistry::default();
+    registry.set("main", Some(NOTE_A));
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", |_| true);
+    assert_eq!(target, OpenTarget::Focus("main".to_string()));
+  }
+
+  #[test]
+  fn double_click_reuses_the_derived_window_while_it_is_loading() {
+    // doc-a 窗口刚建好、前端还没登记：它打开的正是这个文件，聚焦即可
+    let registry = OpenDocRegistry::default();
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", |label| label == "doc-a");
+    assert_eq!(target, OpenTarget::Focus("doc-a".to_string()));
+  }
+
+  #[test]
+  fn double_click_takes_a_fresh_label_when_the_derived_window_moved_on() {
+    let mut registry = OpenDocRegistry::default();
+    let only_doc_a = |label: &str| label == "doc-a";
+
+    // doc-a 窗口已切到别的文档：label 被占用，换名新开
+    registry.set("doc-a", Some(NOTE_B));
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", only_doc_a);
+    assert_eq!(target, OpenTarget::Open("doc-a-1".to_string()));
+
+    // 新建了空白文档的窗口同样不再显示 A
+    registry.set("doc-a", None);
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", only_doc_a);
+    assert_eq!(target, OpenTarget::Open("doc-a-1".to_string()));
+  }
+
+  #[test]
+  fn double_click_skips_labels_taken_by_other_documents() {
+    let mut registry = OpenDocRegistry::default();
+    registry.set("doc-a", Some(NOTE_B));
+    registry.set("doc-a-1", Some(r"E:\Notes\C.md"));
+    let taken = ["doc-a", "doc-a-1"];
+    let exists = |label: &str| taken.contains(&label);
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", exists);
+    assert_eq!(target, OpenTarget::Open("doc-a-2".to_string()));
+  }
+
+  #[test]
+  fn double_click_ignores_entries_of_closed_windows() {
+    // 窗口已销毁但登记还没清理：不能因此去聚焦一个不存在的窗口
+    let mut registry = OpenDocRegistry::default();
+    registry.set("doc-gone", Some(NOTE_A));
+    let target = resolve_open_target(&registry, NOTE_A, "doc-a", |_| false);
+    assert_eq!(target, OpenTarget::Open("doc-a".to_string()));
   }
 }

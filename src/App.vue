@@ -153,6 +153,11 @@ let editorInstance: ReturnType<typeof createEditor> | null = null;
 
 // 文件状态
 const currentPath = ref<string | null>(null);
+// 当前文档一变就同步给后端（见 syncOpenDoc）：打开、另存为、重命名、删除、新建、
+// 恢复草稿都会落到这里，不必在各入口分别登记而漏掉其中某几条。
+watch(currentPath, (path) => {
+  void syncOpenDoc(path);
+});
 const displayName = ref<string>("untitled");
 /**
  * 最后一次保存/加载时的内容快照，用于判断是否有未保存修改。
@@ -1375,6 +1380,25 @@ async function loadFileIntoEditor(
   await startWatching(path);
 }
 
+/**
+ * 把本窗口当前显示的文档登记给后端；null 表示当前是新建的未保存文档。
+ *
+ * 后端（lib.rs 的 OpenDocs）据此决定：在资源管理器里双击某个 .md 时，是聚焦
+ * 已经开着它的窗口，还是新开一个窗口。每个窗口只保留一条记录，所以切换文档后
+ * 再次登记会顶掉原来的路径。
+ */
+async function syncOpenDoc(path: string | null): Promise<void> {
+  if (!isTauri) return;
+  const label = getCurrentWebviewWindow().label;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    if (path) await invoke("register_open_doc", { path, label });
+    else await invoke("unregister_open_doc", { label });
+  } catch (e) {
+    console.warn("[NoteMark] sync open doc failed:", e);
+  }
+}
+
 async function handleOpen() {
   if (!isTauri || !editorInstance) return;
   if (!(await confirmDiscardIfDirty())) return;
@@ -1507,11 +1531,6 @@ async function openDocumentPath(path: string): Promise<void> {
       // 窗口标题只显示软件名（Rust 已默认设为 NoteMark，这里保持一致；
       // 文件名由底部工具栏展示，避免标题栏重复）。
       invoke("set_window_title", { title: "NoteMark" }).catch(() => {});
-      // 登记已打开文档，重复双击同一文件时聚焦本窗口而非再开一个
-      invoke("register_open_doc", {
-        path,
-        label: getCurrentWebviewWindow().label,
-      }).catch(() => {});
     }
   } catch (err) {
     console.error("[NoteMark] open file failed:", err);
@@ -2310,11 +2329,22 @@ function exportTitle(): string {
 }
 
 /**
+ * 尚未结束的导出个数（任意格式）。
+ *
+ * 导出结束前不让窗口关闭：关掉最后一个窗口进程就退出了，还在生成的文件会丢
+ * （PDF 的后半段是 Rust 启动浏览器打印，要等好几秒）。所以导出期间点关闭时
+ * 只记在 closeAfterExports 里，等导出全部结束再替用户关一次，见 onCloseRequested。
+ */
+let runningExports = 0;
+let closeAfterExports = false;
+
+/**
  * 导出实现按需加载，避免 docx / Mermaid / 导出专用依赖进入首屏主包。
  */
 async function runExport(format: "html" | "txt" | "docx" | "pdf") {
   exportMenuOpen.value = false;
   if (!editorInstance) return;
+  runningExports += 1;
   try {
     const { exportDocument } = await import("@/editor/exportActions");
     await exportDocument(format, {
@@ -2325,6 +2355,15 @@ async function runExport(format: "html" | "txt" | "docx" | "pdf") {
   } catch (err) {
     console.error(`[NoteMark] export ${format} failed:`, err);
     alert(err instanceof Error ? err.message : String(err));
+  } finally {
+    runningExports -= 1;
+    if (runningExports === 0 && closeAfterExports) {
+      closeAfterExports = false;
+      // 重新发起关闭：会再次进入 onCloseRequested，照常做未保存检查
+      webview?.close().catch((e) =>
+        console.warn("[NoteMark] close after export failed:", e)
+      );
+    }
   }
 }
 
@@ -2750,10 +2789,18 @@ onMounted(() => {
       .then(({ getCurrentWebviewWindow }) => {
         webview = getCurrentWebviewWindow();
         // 标题已由 Rust 默认设为 NoteMark（见 lib.rs），无需再用不可靠的 webview.setTitle
-        // 关闭窗口前：有未保存修改时先询问是否保存，而不是直接关掉。
+        // 关闭窗口前：导出未结束先等导出；有未保存修改时先询问是否保存，而不是直接关掉。
         // 注意：未调用 preventDefault 时，@tauri-apps/api 会自动调用 destroy() 关闭窗口；
-        // 调用 preventDefault 后则必须由我们显式 destroy() 完成关闭。
+        // 调用 preventDefault 后窗口保持打开，之后要由我们显式关闭：保存流程走完后
+        // destroy()，导出期间则等导出结束再重新 close()。
         webview.onCloseRequested(async (event) => {
+          // 导出还没结束：先拦下这次关闭，等导出结束再关（见 runningExports 的说明）。
+          // 拦下后窗口保持打开、照常可用，只是这次不关。
+          if (runningExports > 0) {
+            event.preventDefault();
+            closeAfterExports = true;
+            return;
+          }
           if (!needsSave.value) return; // 无未保存修改，不拦截，交由 Tauri 正常关闭
           event.preventDefault(); // 先拦截本次关闭
           try {
