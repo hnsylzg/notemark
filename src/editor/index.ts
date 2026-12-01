@@ -382,8 +382,12 @@ export function setMarkdown(
         const child = patched.child(index);
         const max = child.isTextblock ? child.content.size : 0;
         const offset = Math.max(0, $from.pos - blockStart - 1);
+        // 选区必须基于事务自己的新文档（tr.doc）：setSelection 用对象同一性
+        // （$from.doc != this.doc）校验，基于解析产物 patched 构建的选区即使
+        // 位置完全正确也会抛 "must point at the current document"。
+        // 两者内容相同，位置数值一致，只有文档归属不同。
         tr.setSelection(
-          TextSelection.near(patched.resolve(pos + 1 + Math.min(offset, max)))
+          TextSelection.near(tr.doc.resolve(pos + 1 + Math.min(offset, max)))
         );
       }
     }
