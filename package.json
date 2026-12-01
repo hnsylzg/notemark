@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "prebuild": "npm run check:line-endings",
+    "prepare": "node scripts/install-git-hooks.mjs",
     "build": "vue-tsc -b && vite build",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run",

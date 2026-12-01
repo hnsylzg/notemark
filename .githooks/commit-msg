@@ -1,0 +1,9 @@
+#!/bin/sh
+
+message_file=${1:?missing commit message file}
+
+if grep -Eiq '^[[:space:]]*co-authored-by:.*(claude|noreply@anthropic\.com)' "$message_file"; then
+  echo "Commit rejected: Claude/AI co-author trailers are not allowed." >&2
+  echo "Remove the Co-Authored-By trailer and commit again." >&2
+  exit 1
+fi
