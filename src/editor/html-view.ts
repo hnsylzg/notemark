@@ -6,6 +6,16 @@
  * 使 <u>、<mark>、<kbd>、<sup> 等安全标签真实显示（如 <u> 下划线），
  * 并支持 <iframe> 嵌入外部内容（仅 http(s)，剥离敏感权限/危险属性）。
  * 序列化仍输出原始 HTML 源码，导入导出往返无损。
+ *
+ * 安全模型（2026-12 审计结论）：
+ * - 白名单 + 保守失败：不认识的协议/标签一律移除或降级为纯文本，没有
+ *   「未列入即放行」的通道；svg/math 整体移除，堵住命名空间混淆类 mXSS。
+ * - 行内过滤属性用黑名单（on*、style、srcdoc、srcset、formaction、autofocus），
+ *   块级过滤用白名单（SAFE_BLOCK_ATTRS）。已知的取舍：
+ *   块级保留 style（用户文档常有版式需求，与 DOMPurify 默认一致）和 id
+ *   （DOM clobbering 风险极低），iframe 强制不透明沙箱。
+ * - 所有渲染点（行内 preview、html-block 预览）每次都重新 sanitize，
+ *   不存在「消毒结果再解析后直接上屏」的路径。
  */
 import { $view, type $Node } from "@milkdown/kit/utils";
 import { htmlSchema } from "@milkdown/kit/preset/commonmark";
@@ -156,7 +166,7 @@ export function sanitizeHtml(html: string): string {
       const name = attr.name.toLowerCase();
       if (
         name.startsWith("on") ||
-        ["style", "srcdoc", "srcset", "formaction"].includes(name)
+        ["style", "srcdoc", "srcset", "formaction", "autofocus"].includes(name)
       ) {
         el.removeAttribute(attr.name);
       }

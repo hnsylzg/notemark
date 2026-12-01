@@ -95,6 +95,52 @@ describe("HTML sanitizer", () => {
     expect(result).toContain("<blockquote><p>普通引用</p></blockquote>");
     expect(result).toContain("<blockquote><p>已有段落</p></blockquote>");
   });
+
+  it("strips layout and focus-stealing attributes from inline HTML", () => {
+    const result = sanitizeHtml(
+      '<span style="position:fixed" autofocus>文字</span>' +
+        '<img src="https://example.com/a.png" srcset="https://example.com/2x.png 2x">'
+    );
+    // 行内是黑名单式属性过滤：style/srcset/autofocus 一律移除
+    expect(result).toContain("<span>文字</span>");
+    expect(result).not.toContain("style=");
+    expect(result).not.toContain("srcset");
+    expect(result).not.toContain("autofocus");
+    expect(result).toContain('src="https://example.com/a.png"');
+  });
+
+  it("keeps block layout styles but never lets elements grab focus", () => {
+    const result = sanitizeHtmlBlock(
+      '<div style="text-align:center" autofocus>居中</div><button autofocus>无操作</button>'
+    );
+    // 块级是白名单式属性过滤：style 为版式保留；autofocus 不在白名单，
+    // 防止共享文档在每次渲染时抢走编辑器焦点
+    expect(result).toContain('<div style="text-align:center">居中</div>');
+    expect(result).toContain("<button>无操作</button>");
+    expect(result).not.toContain("autofocus");
+  });
+
+  it("allows data URLs only for images in img src", () => {
+    const image = sanitizeHtml('<img src="data:image/png;base64,iVBOR">');
+    const script = sanitizeHtml('<img src="data:text/html,<script>alert(1)</script>">');
+
+    expect(image).toContain('src="data:image/png;base64,iVBOR"');
+    expect(script).not.toContain("data:text/html");
+  });
+
+  it("treats unknown tags as text so raw-text tricks cannot escape", () => {
+    const result = sanitizeHtml(
+      "<title></title><script>alert(1)</script><base href=\"https://evil.example/\"><noscript><img src=x onerror=alert(1)></noscript>"
+    );
+    // title/base/noscript 不在白名单：整体降级为纯文本，属性随之消失。
+    // noscript 的内容按原文保留为【转义文本】——再次解析也只会显示字面文字，
+    // 永远不会还原成标记，这是安全性质本身。
+    expect(result).not.toContain("<base");
+    expect(result).not.toContain('href="https://evil.example/');
+    expect(result).not.toContain("<script");
+    expect(result).not.toContain("<img");
+    expect(result).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
 });
 
 describe("inline HTML source editing", () => {
