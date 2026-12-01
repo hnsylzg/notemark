@@ -846,8 +846,13 @@ fn open_in_new_window(app: &tauri::AppHandle, base_label: &str, path: &str) {
     pending.insert(label.clone(), path.to_string());
   }
 
-  // 窗口标题只显示软件名，文件名由前端底部工具栏展示，避免重复。
-  let title = "NoteMark".to_string();
+  // 窗口标题先带文件名（多窗口时任务栏 / Alt+Tab 可辨）；
+  // 前端 ready 后由 updateTitle 接管（补未保存圆点）。
+  let file_name = std::path::Path::new(path)
+    .file_name()
+    .map(|name| name.to_string_lossy().to_string())
+    .unwrap_or_else(|| "untitled".to_string());
+  let title = format!("{file_name} - NoteMark");
 
   // visible(false)：与主窗口一致，由前端 revealWindow 在首帧渲染后显示，避免白窗闪烁
   match tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))

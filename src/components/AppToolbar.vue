@@ -14,8 +14,6 @@ interface InstalledTheme {
 
 defineProps<{
   sidebarOpen: boolean;
-  needsSave: boolean;
-  displayName: string;
   recentFiles: RecentFile[];
   installedThemes: InstalledTheme[];
   activeThemePath: string | null;
@@ -100,12 +98,6 @@ const contentWidthOptions: Array<{
           <line x1="9" y1="4" x2="9" y2="20" />
         </svg>
       </button>
-    </div>
-
-    <div class="mt-toolbar__center">
-      <span class="mt-file-name">
-        <span v-if="needsSave" class="mt-dirty-dot" aria-hidden="true"></span>{{ displayName }}
-      </span>
     </div>
 
     <div class="mt-toolbar__right">
@@ -343,36 +335,6 @@ const contentWidthOptions: Array<{
   gap: 8px;
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-.mt-toolbar__center {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  --mt-side-safe: 260px;
-  max-width: calc(100% - 2 * var(--mt-side-safe));
-  text-align: center;
-  overflow: hidden;
-}
-
-.mt-file-name {
-  color: var(--mt-muted, #888);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-  display: inline-block;
-  vertical-align: middle;
-}
-
-.mt-dirty-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--mt-dirty, #e74c3c);
-  margin-right: 6px;
 }
 
 .mt-btn {

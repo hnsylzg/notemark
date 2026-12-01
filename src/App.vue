@@ -663,14 +663,29 @@ let webview: WebviewWindow | null = null;
 
 /** 同步窗口标题与工具栏文件名 */
 function updateTitle(name: string) {
-  displayName.value = name; // 文件名只交给底部工具栏显示
-  // 标题统一用 Rust 命令设置：前端 webview.setTitle 在本项目不可靠
-  // （openDocumentPath 里原作者也特意用 invoke 绕开 webview 初始化时机的坑），故走 invoke。
-  if (isTauri) {
-    import("@tauri-apps/api/core")
-      .then(({ invoke }) => invoke("set_window_title", { title: "NoteMark" }))
-      .catch(() => {});
-  }
+  displayName.value = name; // 底部工具栏显示
+  syncWindowTitle();
+}
+
+/**
+ * 组合窗口标题：`[● ]文件名 - NoteMark`。
+ *
+ * 文件名进标题栏是多窗口刚需：本应用一个文档一个窗口，任务栏 / Alt+Tab
+ * 里靠标题直接区分每个窗口开的是哪个文档（全部叫 "NoteMark" 时无法辨认）。
+ * 未保存圆点与工具栏的 needsSave 同一条件，与 VSCode / Typora 一致；
+ * 工具栏保留文件名显示（主流编辑器同样重复，无害）。
+ * 标题统一用 Rust 命令设置：前端 webview.setTitle 在本项目不可靠，故走 invoke。
+ */
+function syncWindowTitle() {
+  if (!isTauri) return;
+  const dirtyMark = needsSave.value ? "● " : "";
+  import("@tauri-apps/api/core")
+    .then(({ invoke }) =>
+      invoke("set_window_title", {
+        title: `${dirtyMark}${displayName.value || "untitled"} - NoteMark`,
+      })
+    )
+    .catch(() => {});
 }
 
 /** 编辑器真实文档变更回调（事务级监听） */
@@ -1133,6 +1148,8 @@ const session = createDocumentSession(
  *（后者内容只存在于内存，关掉就没了，因此同样要提示）。
  */
 const needsSave = computed(() => session.needsSave());
+// 未保存状态翻转时刷新标题圆点（保存 / 撤销回干净、输入变脏、文件被外部删除）
+watch(needsSave, () => syncWindowTitle());
 
 async function handleOpen() {
   await session.open();
@@ -2275,6 +2292,8 @@ onMounted(() => {
             // 初始文档也可能含标题（示例内容/上次加载），补一次大纲收集
             refreshHeadings();
           }
+          // 空白窗口的标题也进标题栏格式（untitled - NoteMark），不再停留在纯软件名
+          syncWindowTitle();
           // 首帧已带最终主题样式（主题已在 createEditor 前注入），露窗。
           // 仅设置匹配深/浅的底色，避免 OS 打开动画期间的背景闪——这是独立的
           // 底色处理，并非用来遮“主题晚到”的闪烁。
@@ -2503,8 +2522,6 @@ onBeforeUnmount(() => {
     <!-- 固定顶部极简工具栏（不随编辑区滚动） -->
     <AppToolbar
       :sidebar-open="sidebarOpen"
-      :needs-save="needsSave"
-      :display-name="displayName"
       :recent-files="recentFiles"
       :installed-themes="installedThemes"
       :active-theme-path="getActiveThemePath()"
@@ -2740,51 +2757,6 @@ onBeforeUnmount(() => {
   /* 按钮组不参与收缩、不换行：宁可让文件名省略，也不让按钮竖起来 */
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-/* 文件名绝对居中于窗口：脱离 flex 流，不参与空间竞争。
-   若采用「左右按内容定宽 + 中间占满剩余」，文件名只能在两侧按钮之间的空档里居中，
-   而右侧按钮组（约 208px）远宽于左侧（约 28px），实测会偏左约 90px。
-   --mt-side-safe 是单侧避让宽度，需覆盖「右半边所有占位」：
-   右侧按钮组 230px（新建/保存/导出/源码/主题各 28 + 打开拆分 45
-   + 5 处按钮间距 40 + 1 条分组分隔线 5px）
-   + 工具栏右内边距 14px + 与按钮之间的呼吸间隙 8px ≈ 252px，
-   向上取整 260px 留一点余量。
-   按钮分组：文件操作（新建/打开/保存/导出）| 视图外观（源码/主题）。
-   注意百分比基准是工具栏的 padding box（含左右 14px 内边距），不是内容区，
-   漏算内边距会让长标题在窄窗口下压到按钮上。
-   增减工具栏按钮时需同步调整该值。 */
-.mt-toolbar__center {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  --mt-side-safe: 260px;
-  max-width: calc(100% - 2 * var(--mt-side-safe));
-  text-align: center;
-  overflow: hidden;
-}
-
-.mt-file-name {
-  color: var(--mt-muted, #888);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  /* 宽度由中间列（可收缩的 flex 项）决定，而不是固定的 40vw，
-     否则长文件名会挤占按钮空间 */
-  max-width: 100%;
-  display: inline-block;
-  vertical-align: middle;
-}
-
-/* 未保存修改的圆点标记 */
-.mt-dirty-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--mt-dirty, #e74c3c);
-  margin-right: 6px;
 }
 
 .mt-btn {
