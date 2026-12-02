@@ -24,6 +24,11 @@
   user-select: none;
 }
 
+.mt-context-menu button {
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
+}
+
 .mt-context-menu--compact {
   width: min(228px, calc(100vw - 12px));
 }

@@ -323,6 +323,7 @@ const contentWidthOptions: Array<{
   padding: 0 14px;
   border-bottom: 1px solid var(--mt-border, #eaeaea);
   background: var(--mt-toolbar-bg, #fafafa);
+  font-family: var(--mt-font-ui);
   font-size: 13px;
   color: var(--mt-fg, #333);
   user-select: none;
@@ -335,6 +336,11 @@ const contentWidthOptions: Array<{
   gap: 8px;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.mt-toolbar button {
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
 }
 
 .mt-btn {
@@ -437,6 +443,8 @@ const contentWidthOptions: Array<{
 
 .mt-theme-wrap {
   position: relative;
+  display: inline-flex;
+  align-items: center;
 }
 
 .mt-theme-menu {
@@ -454,6 +462,7 @@ const contentWidthOptions: Array<{
   border: 1px solid var(--mt-border, #e0e0e0);
   border-radius: 6px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  font-family: var(--mt-font-ui);
 }
 
 .mt-theme-menu__status {

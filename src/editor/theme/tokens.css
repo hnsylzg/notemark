@@ -9,6 +9,9 @@
 
 :root {
   --mt-tab-size: 4;
+  /* 应用界面字体独立于文档主题，避免外置主题的 body 字体泄漏到工具栏和菜单。 */
+  --mt-font-ui: "Open Sans", "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    sans-serif;
 }
 
 .milkdown {

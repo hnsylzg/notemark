@@ -2730,6 +2730,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   background: var(--mt-bg, #ffffff);
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
 }
 
 /* 固定顶部工具栏：Typora 风格极简 */
@@ -2980,6 +2982,12 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   padding: 18px 20px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+}
+
+.mt-modal button,
+.mt-modal input {
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
 }
 
 .mt-modal__message {

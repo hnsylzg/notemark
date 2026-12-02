@@ -16,6 +16,68 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("theme structural spacing", () => {
+  it("keeps application chrome typography independent from document themes", () => {
+    const tokens = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/tokens.css"),
+      "utf8"
+    );
+    const toolbar = readFileSync(
+      resolve(process.cwd(), "src/components/AppToolbar.vue"),
+      "utf8"
+    );
+    const app = readFileSync(
+      resolve(process.cwd(), "src/App.vue"),
+      "utf8"
+    );
+    const sidebar = readFileSync(
+      resolve(process.cwd(), "src/components/Sidebar.vue"),
+      "utf8"
+    );
+    const findBar = readFileSync(
+      resolve(process.cwd(), "src/components/FindBar.vue"),
+      "utf8"
+    );
+    const contextMenu = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/context-menu.css"),
+      "utf8"
+    );
+
+    expect(tokens).toContain("--mt-font-ui:");
+    expect(app).toMatch(
+      /\.notemark-app\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)[\s\S]*?font-weight:\s*400/
+    );
+    expect(toolbar).toMatch(
+      /\.mt-toolbar\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+    expect(toolbar).toMatch(
+      /\.mt-toolbar button\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)[\s\S]*?font-weight:\s*400/
+    );
+    expect(toolbar).toMatch(
+      /\.mt-theme-menu\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+    expect(toolbar).toMatch(
+      /\.mt-theme-wrap\s*\{[\s\S]*?display:\s*inline-flex[\s\S]*?align-items:\s*center/
+    );
+    expect(sidebar).toMatch(
+      /\.mt-sidebar button\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+    expect(sidebar).toMatch(
+      /\.mt-sidebar__action\s*\{[\s\S]*?line-height:\s*1\.2/
+    );
+    expect(sidebar).toMatch(
+      /\.mt-sidebar__tab\s*\{[\s\S]*?height:\s*24px[\s\S]*?line-height:\s*1\.2/
+    );
+    expect(findBar).toMatch(
+      /\.mt-find button,[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+    expect(contextMenu).toMatch(
+      /\.mt-context-menu button\s*\{[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+    expect(app).toMatch(
+      /\.mt-modal button,[\s\S]*?font-family:\s*var\(--mt-font-ui\)/
+    );
+  });
+
   it("keeps list item paragraphs compact under external theme margins", () => {
     const themeCss = readFileSync(
       resolve(process.cwd(), "src/editor/theme/index.css"),

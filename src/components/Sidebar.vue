@@ -426,8 +426,14 @@ function openDirMenu(event: MouseEvent, item: WorkspaceItem): void {
   background: var(--mt-sidebar-bg, var(--mt-toolbar-bg, #fafafa));
   color: var(--mt-fg, #333);
   font-size: 13px;
+  line-height: 1.4;
   user-select: none;
   transition: width 0.18s ease, flex-basis 0.18s ease;
+}
+
+.mt-sidebar button {
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
 }
 
 .mt-sidebar--closed {
@@ -456,11 +462,16 @@ function openDirMenu(event: MouseEvent, item: WorkspaceItem): void {
 }
 
 .mt-sidebar__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
   background: transparent;
   border: none;
   border-radius: 4px;
-  padding: 3px 10px;
+  padding: 0 10px;
   font-size: 13px;
+  line-height: 1.2;
   color: var(--mt-muted, #888);
   cursor: pointer;
   white-space: nowrap;
@@ -512,11 +523,15 @@ function openDirMenu(event: MouseEvent, item: WorkspaceItem): void {
 
 .mt-sidebar__action {
   flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: 1px solid var(--mt-border, #e0e0e0);
   border-radius: 4px;
   padding: 4px 8px;
   font-size: 12px;
+  line-height: 1.2;
   color: var(--mt-fg, #333);
   cursor: pointer;
 }

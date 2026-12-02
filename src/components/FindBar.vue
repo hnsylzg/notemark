@@ -212,6 +212,12 @@ function onInput(e: Event, target: "query" | "replacement") {
   user-select: none;
 }
 
+.mt-find button,
+.mt-find input {
+  font-family: var(--mt-font-ui);
+  font-weight: 400;
+}
+
 .mt-find__row {
   display: flex;
   align-items: center;
