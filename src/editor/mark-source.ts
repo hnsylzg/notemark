@@ -24,6 +24,7 @@ import {
   DecorationSet,
   type EditorView,
 } from "@milkdown/prose/view";
+import { Transform } from "@milkdown/prose/transform";
 import { $prose } from "@milkdown/utils";
 import {
   EDITABLE_INLINE_HTML_MARK_TAGS,
@@ -204,6 +205,27 @@ function selectionInsideSession(
 ): boolean {
   const selection = state.selection;
   return selection.from >= session.from && selection.to <= session.to;
+}
+
+/**
+ * 删除会话临时分隔符后的文档副本。
+ *
+ * 会话期间分隔符是真实文本，直接序列化得到 `****粗体****` 这类中间态，
+ * 不能参与脏检查。剥掉分隔符后序列化的结果就是用户眼里的「有效文档」：
+ * 编辑后它与保存基线不同（标脏），撤销回原样后与基线相同（恢复干净），
+ * 与是否还开着会话无关。
+ */
+export function documentWithoutMarkSource(
+  doc: ProseMirrorNode,
+  session: MarkSourceSession
+): ProseMirrorNode {
+  const delimiters = delimitersFor(session.markName, session.attrs);
+  if (!delimiters) return doc;
+  const tr = new Transform(doc);
+  // 先删后面的，前面删除不影响已算好的尾部偏移
+  tr.delete(session.to - delimiters.close.length, session.to);
+  tr.delete(session.from, session.from + delimiters.open.length);
+  return tr.doc;
 }
 
 function delimitersFor(
@@ -576,6 +598,26 @@ function activateMarkAtPosition(
     }
   }
   return false;
+}
+
+/**
+ * 会话内容的判定签名：所在顶层块的类型、标题级别与范围内的文本。
+ *
+ * 用于区分“用户真的改了内容”和插件派生事务（如标题 id 重写）：
+ * 后者只改属性、签名不变；删掉一个 `#`（标题降级）改的是级别，签名变化。
+ */
+function sessionContentSignature(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+): string {
+  const text = doc.textBetween(from, to, "\n", "\n");
+  const $from = doc.resolve(Math.max(0, Math.min(from, doc.content.size)));
+  const top = $from.depth > 0 ? $from.node(1) : null;
+  const kind = top
+    ? `${top.type.name}:${String(top.attrs.level ?? "")}`
+    : "";
+  return `${kind}\n${text}`;
 }
 
 export function startMarkSourceRange(
@@ -1453,8 +1495,19 @@ export function createMarkSourcePlugin(): Plugin<MarkSourceSession | null> {
           pendingVerticalExit = false;
           return null;
         }
-        // 用户真的动了内容：关闭时走原有的解析还原逻辑。
-        return { ...previous, from, to, dirty: true };
+        // 只有会话的「内容签名」真的变化，才算用户动了内容。签名包含范围
+        // 内的文本与所在顶层块的类型/级别，但忽略派生属性：
+        // Milkdown 的标题 id 插件会在标题内容变化后以非历史事务重写 id
+        // （文档结构变了、文本与级别都没变）；打开/关闭会话时临时分隔符
+        // 会触发它，若只看 docChanged 会把「点开看一眼」误判成编辑。
+        if (
+          sessionContentSignature(tr.before, previous.from, previous.to) !==
+          sessionContentSignature(tr.doc, from, to)
+        ) {
+          // 关闭时走原有的解析还原逻辑。
+          return { ...previous, from, to, dirty: true };
+        }
+        return { ...previous, from, to };
       },
     },
     appendTransaction(_transactions, _oldState, newState) {

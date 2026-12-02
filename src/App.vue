@@ -690,17 +690,13 @@ function syncWindowTitle() {
 
 /** 编辑器真实文档变更回调（事务级监听） */
 function onEditorChange(markdown: string, markSourceActive = false) {
-  if (markSourceActive) {
-    // 点击行内组件会临时插入 **、[]()、反引号等源码标记。
-    // 这只是编辑会话的视觉状态，等会话关闭后再按最终文档计算脏标记。
-    scheduleHeadingRefresh();
-    if (findOpen.value && !sourceMode.value) syncFindState();
-    return;
-  }
-  if (!sourceMode.value) {
+  if (!markSourceActive && !sourceMode.value) {
     // 可视化模式下的真实用户编辑：之后进入源码只能展示序列化结果。
+    // 行内源码会话不算：它只是查看/编辑标记的中间态。
     visualEdited.value = true;
   }
+  // markdown 已剥离会话临时分隔符（见 createEditor），会话开着也照常比对；
+  // 撤销回已保存内容时圆点立即消失，不必等会话关闭。
   session.setDirty(markdown !== savedContent.value);
   // 标题增删/改名后刷新大纲（内部节流，避免每次按键都遍历文档）
   scheduleHeadingRefresh();

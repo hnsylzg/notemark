@@ -185,7 +185,7 @@ import { $prose } from "@milkdown/utils";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 
 import { getEditorPlugins } from "./plugins";
-import { markSourceKey } from "./mark-source";
+import { documentWithoutMarkSource, markSourceKey } from "./mark-source";
 
 /** 当前编辑器文档导出为 Markdown 文本 */
 export function getMarkdown(editor: Editor): string {
@@ -391,13 +391,20 @@ export function setMarkdown(
         );
       }
     }
-    // Loading a document is not a user edit. Keeping it out of history also
-    // prevents the debounced change tracker from marking a freshly opened
-    // file dirty after the initial baseline has already been established.
+    // Loading a document is not a user edit, and the change tracker must not
+    // report it as a change: loading replaces the whole document while the
+    // caller (load()) is still establishing the new baseline. The dedicated
+    // marker below distinguishes this from other non-history transactions
+    // (mark-source delimiters, reference-definition cleanup), which DO need
+    // to reach the change tracker so the dirty state follows the real doc.
     tr.setMeta("addToHistory", false);
+    tr.setMeta(DOC_LOAD_META, true);
     view.dispatch(tr);
   });
 }
+
+/** setMarkdown 的文档加载标记（见 setMarkdown 与 changeTracker 的注释） */
+const DOC_LOAD_META = "notemark:loadDocument";
 
 /**
  * 给「空脚注定义」补一个空段落。
@@ -1584,7 +1591,9 @@ export function focusEditorStart(editor: Editor): void {
  * 创建一个已配置插件、但未 create 的 Milkdown Editor 实例。
  * @param root 挂载的 DOM 容器（必须是带 .milkdown 类的元素）
  * @param defaultValue 初始 Markdown / HTML 内容（默认空）
- * @param onChange 内容变化回调（markdownUpdated 事件，参数为当前 Markdown 文本）
+ * @param onChange 内容变化回调（markdownUpdated 事件）。第一个参数是「有效」
+ *   Markdown：行内格式的源码会话期间已剥离临时分隔符，可直接参与脏检查；
+ *   markSourceActive 仅说明当前是否有会话打开（供界面调整刷新策略）。
  */
 export function createEditor(
   root: HTMLElement,
@@ -1602,7 +1611,7 @@ export function createEditor(
           init: () => null,
           apply(tr, _value, _oldState, newState) {
             if (!tr.docChanged) return null;
-            if (tr.getMeta("addToHistory") === false) {
+            if (tr.getMeta(DOC_LOAD_META)) {
               // A new document supersedes any pending change callback from
               // the previous document.
               if (changeTimer !== null) clearTimeout(changeTimer);
@@ -1610,6 +1619,14 @@ export function createEditor(
               pendingChangeState = null;
               return null;
             }
+            // Every other document change re-arms the report, including
+            // addToHistory:false transactions such as mark-source delimiter
+            // insertion/removal. Reports made while a source session is open
+            // carry markSourceActive=true (callers skip dirty accounting for
+            // them); the session-closing transaction re-arms again, so the
+            // final document is always reported and dirty state stays
+            // correct. Clearing these unconditionally used to drop the dirty
+            // update of any edit made inside a source session.
             pendingChangeState = newState;
             if (changeTimer !== null) clearTimeout(changeTimer);
             changeTimer = setTimeout(() => {
@@ -1618,9 +1635,15 @@ export function createEditor(
               pendingChangeState = null;
               if (!activeCtx || !state || !onChange) return;
               try {
+                const session = markSourceKey.getState(state);
+                // 会话期间文档里混着临时分隔符：序列化前先剥掉，
+                // 得到的就是用户眼里的有效文档（撤销回原样时与基线一致）。
+                const doc = session
+                  ? documentWithoutMarkSource(state.doc, session)
+                  : state.doc;
                 onChange(
-                  cleanMarkdownBr(activeCtx.get(serializerCtx)(state.doc)),
-                  markSourceKey.getState(state) !== null
+                  cleanMarkdownBr(activeCtx.get(serializerCtx)(doc)),
+                  session !== null
                 );
               } catch {
                 /* Skip malformed serialization without affecting editing. */
