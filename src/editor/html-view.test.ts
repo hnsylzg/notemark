@@ -70,6 +70,29 @@ describe("HTML sanitizer", () => {
     }
   });
 
+  it("keeps YouTube embed attributes through the block whitelist", () => {
+    const result = sanitizeHtmlBlock(
+      '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" width="560" height="315" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>'
+    );
+
+    expect(result).toContain('width="560"');
+    expect(result).toContain('height="315"');
+    // 用户声明的非敏感权限与硬编码补上的播放权限都要在
+    for (const permission of [
+      "accelerometer",
+      "clipboard-write",
+      "encrypted-media",
+      "gyroscope",
+      "picture-in-picture",
+      "autoplay",
+      "fullscreen",
+    ]) {
+      expect(result).toContain(permission);
+    }
+    expect(result).toContain("allowfullscreen");
+    expect(result).toContain("allow-same-origin");
+  });
+
   it("sanitizes block HTML with the same frame policy", () => {
     const result = sanitizeHtmlBlock(
       '<div><iframe src="https://example.com" allow="top-navigation"></iframe></div>'
@@ -107,6 +130,150 @@ describe("HTML sanitizer", () => {
     expect(result).not.toContain("srcset");
     expect(result).not.toContain("autofocus");
     expect(result).toContain('src="https://example.com/a.png"');
+  });
+
+  it("keeps legacy align attributes on block HTML", () => {
+    // 图注常见写法 <div align="center">：align 是浏览器排版提示，需原样保留；
+    // 事件属性等危险属性仍按白名单剥离。
+    const result = sanitizeHtmlBlock(
+      '<div align="center" onclick="alert(1)">图 0.1.1、云运算示意图</div>'
+    );
+    expect(result).toContain('<div align="center">图 0.1.1、云运算示意图</div>');
+    expect(result).not.toContain("onclick");
+  });
+
+  it("keeps content-bearing attributes on allowed block tags", () => {
+    const result = sanitizeHtmlBlock(
+      '<a href="https://example.com" name="fig1">链接</a>' +
+        "<details open><summary>标题</summary><p>内容</p></details>" +
+        '<ol start="3" reversed type="A"><li value="7">条目</li></ol>' +
+        '<time datetime="2024-01-01">元旦</time>' +
+        '<div role="note" aria-label="说明" lang="zh" dir="rtl">注解</div>' +
+        "<div hidden>隐藏内容</div>" +
+        '<table><tbody><tr><td scope="col" headers="h" valign="top" bgcolor="#eee">单元</td></tr></tbody></table>' +
+        '<font color="red" face="宋体" size="5">红字</font>'
+    );
+
+    expect(result).toContain('href="https://example.com"');
+    expect(result).toContain('name="fig1"');
+    // 布尔属性经 DOM 序列化后为 open="" / reversed=""
+    expect(result).toContain('<details open="">');
+    expect(result).toContain('start="3"');
+    expect(result).toContain('reversed=""');
+    expect(result).toContain('value="7"');
+    expect(result).toContain('datetime="2024-01-01"');
+    expect(result).toContain('role="note"');
+    expect(result).toContain('aria-label="说明"');
+    expect(result).toContain('lang="zh"');
+    expect(result).toContain('dir="rtl"');
+    expect(result).toContain('scope="col"');
+    expect(result).toContain('valign="top"');
+    expect(result).toContain('bgcolor="#eee"');
+    expect(result).toContain('hidden=""');
+    expect(result).toContain(
+      '<font color="red" face="宋体" size="5">红字</font>'
+    );
+  });
+
+  it("keeps text-level inline styles but strips layout properties", () => {
+    const styled = sanitizeHtml(
+      '<span style="color:red;font-size:20px;position:fixed;inset:0;background:url(https://tracker/x)">文字</span>'
+    );
+    expect(styled).toContain("color: red");
+    expect(styled).toContain("font-size: 20px");
+    expect(styled).not.toContain("position");
+    expect(styled).not.toContain("inset");
+    expect(styled).not.toContain("url(");
+
+    // 背景色简写是 Typora/Obsidian 高亮文字的常用写法，需保留
+    const highlighted = sanitizeHtml(
+      '<mark style="background:yellow">重点</mark>'
+    );
+    // CSSOM 会把 background 简写展开为 background-color
+    expect(highlighted).toContain("background-color: yellow");
+  });
+
+  it("keeps inline video/audio but strips autoplay and unsafe sources", () => {
+    const video = sanitizeHtml(
+      '<video src="https://example.com/a.mp4" controls poster="cover.png" autoplay onplay="alert(1)"></video>'
+    );
+    expect(video).toContain("<video");
+    expect(video).toContain('src="https://example.com/a.mp4"');
+    expect(video).toContain("controls");
+    expect(video).toContain('poster="cover.png"');
+    expect(video).not.toContain("autoplay");
+    expect(video).not.toContain("onplay");
+
+    const audio = sanitizeHtml(
+      '<audio src="https://example.com/a.mp3" controls></audio>'
+    );
+    expect(audio).toContain("<audio");
+    expect(audio).toContain("controls");
+
+    const unsafe = sanitizeHtml('<video src="javascript:alert(1)"></video>');
+    expect(unsafe).not.toContain("javascript:");
+
+    // 相对路径按图片规则保存原始值，供 setImageBaseDir 变化后刷新
+    const relative = sanitizeHtml('<video src="clips/a.mp4"></video>');
+    expect(relative).toContain('data-md-src="clips/a.mp4"');
+  });
+
+  it("keeps block video/audio with native playback attributes", () => {
+    const result = sanitizeHtmlBlock(
+      '<div><video src="https://example.com/a.mp4" controls poster="cover.png" autoplay></video>' +
+        '<audio src="https://example.com/a.mp3" controls loop muted preload="metadata"></audio></div>'
+    );
+
+    expect(result).toContain("<video");
+    expect(result).toContain('src="https://example.com/a.mp4"');
+    expect(result).toContain("controls");
+    expect(result).toContain('poster="cover.png"');
+    expect(result).not.toContain("autoplay");
+    expect(result).toContain("<audio");
+    expect(result).toContain('preload="metadata"');
+  });
+
+  it("keeps legacy presentational tags in inline HTML", () => {
+    const result = sanitizeHtml(
+      '<font color="red" size="5">红字</font><tt>等宽</tt><big>大</big><strike>删</strike>'
+    );
+
+    expect(result).toContain('<font color="red" size="5">红字</font>');
+    expect(result).toContain("<tt>等宽</tt>");
+    expect(result).toContain("<big>大</big>");
+    expect(result).toContain("<strike>删</strike>");
+  });
+
+  it("keeps scheme-less relative link targets", () => {
+    const inline = sanitizeHtml(
+      '<a href="other.md">文档</a><a href="images/a.png">图</a>'
+    );
+    const block = sanitizeHtmlBlock('<a href="../notes/other.md">文档</a>');
+
+    expect(inline).toContain('href="other.md"');
+    expect(inline).toContain('href="images/a.png"');
+    expect(block).toContain('href="../notes/other.md"');
+  });
+
+  it("rejects control-character obfuscated schemes", () => {
+    // 浏览器解析 URL 时会剥离制表/换行：java&#9;script: 实际等价于 javascript:
+    const inline = sanitizeHtml('<a href="java&#9;script:alert(1)">x</a>');
+    const block = sanitizeHtmlBlock('<a href="java&#9;script:alert(1)">x</a>');
+
+    expect(inline).not.toContain("href");
+    expect(block).not.toContain("href");
+  });
+
+  it("drops dangerous URL schemes and iframe event attributes in block HTML", () => {
+    const result = sanitizeHtmlBlock(
+      '<a href="javascript:alert(1)">坏链接</a>' +
+        '<iframe src="https://example.com" onload="alert(1)" srcdoc="<script>alert(2)</script>"></iframe>'
+    );
+
+    expect(result).not.toContain("javascript:");
+    expect(result).not.toContain("onload");
+    expect(result).not.toContain("srcdoc");
+    expect(result).toContain("https://example.com");
   });
 
   it("keeps block layout styles but never lets elements grab focus", () => {
@@ -176,6 +343,21 @@ describe("inline HTML source editing", () => {
     });
     return { view, host };
   }
+
+  it("renders legacy font tags instead of their literal source", () => {
+    const { view, host } = createView('<font color="red">红字</font>');
+
+    try {
+      const preview = view.dom.querySelector<HTMLElement>(
+        ".mt-inline-html-preview"
+      )!;
+      expect(preview.querySelector("font")?.getAttribute("color")).toBe("red");
+      expect(preview.textContent).toBe("红字");
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
 
   it("opens paired text HTML without dispatching when unchanged", () => {
     const { view, host } = createView("<mark>高亮</mark>");

@@ -241,6 +241,11 @@
   vertical-align: middle;
 }
 
+/* 视频与图片一致：不超出正文列宽 */
+:where(.milkdown .editor) video {
+  max-width: 100%;
+}
+
 /* 图片源码态：节点本身仍是行内 image，不转换成表单或属性面板。
    与文字混排时按行内媒体元素处理，垂直居中对齐两侧文字。 */
 :where(.milkdown .editor) .mt-image-node {

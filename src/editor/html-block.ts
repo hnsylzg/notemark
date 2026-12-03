@@ -305,7 +305,7 @@ const BLOCK_HTML_START =
   /^\s*<\s*(center|div|p|section|article|header|footer|nav|aside|main|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|hr|figure|figcaption|details|summary|dl|dt|dd|address|h[1-6])\b/i;
 
 // 这些标签在正文中属于行内内容，但独占一个段落时应作为可编辑 HTML 块。
-const EMBED_HTML_START = /^\s*<\s*(iframe|img|canvas)\b/i;
+const EMBED_HTML_START = /^\s*<\s*(iframe|img|canvas|video|audio)\b/i;
 
 export function isBlockHtmlStart(value: string): boolean {
   return BLOCK_HTML_START.test(value);
@@ -328,6 +328,50 @@ function standaloneEmbedHtml(paragraph: any): any | null {
     : null;
 }
 
+/**
+ * 独立成行的配对媒体标签（<video>…</video> / <audio>…</audio>）。
+ *
+ * 与 <img>/<iframe> 不同，行内 HTML 的 tokenizer 会把开标签和闭标签拆成两个
+ * html 节点（中间若有 <source> 也是独立节点），standaloneEmbedHtml 的
+ * 「单个 html 子节点」条件因此永远不满足，整段会留在 paragraph 里、由行内
+ * NodeView 分开渲染。这里把「开标签 video/audio + 若干 html 节点 + 同名闭标签」
+ * 拼回一个完整 HTML 块，让它获得 htmlBlock 的整块源码编辑能力。
+ * 只接受 html 与空白文本子节点：混入强调/链接等 markdown 语法时不提升，
+ * 避免拼出来的源码丢失格式。
+ */
+function standalonePairedEmbedHtml(paragraph: any): any | null {
+  if (paragraph.type !== "paragraph" || !Array.isArray(paragraph.children)) {
+    return null;
+  }
+  const meaningful = paragraph.children.filter(
+    (child: any) =>
+      child.type !== "text" || String(child.value ?? "").trim() !== ""
+  );
+  if (meaningful.length < 2) return null;
+  const first = meaningful[0];
+  const last = meaningful[meaningful.length - 1];
+  if (first.type !== "html" || last.type !== "html") return null;
+  const open = String(first.value ?? "");
+  const tag = /^\s*<\s*(video|audio)\b/i.exec(open)?.[1]?.toLowerCase();
+  if (!tag) return null;
+  const closeRe = new RegExp(`^\\s*<\\s*/\\s*${tag}\\s*>\\s*$`, "i");
+  if (!closeRe.test(String(last.value ?? ""))) return null;
+  let value = "";
+  for (const child of paragraph.children) {
+    if (child.type === "html") {
+      value += String(child.value ?? "");
+    } else if (
+      child.type === "text" &&
+      String(child.value ?? "").trim() === ""
+    ) {
+      value += String(child.value ?? "");
+    } else {
+      return null;
+    }
+  }
+  return { type: "html", value };
+}
+
 const htmlBlockRemarkTransform: RemarkPluginRaw<never[]> = () => (tree) => {
   const root = tree as unknown as { [k: string]: any };
   // 关键修复：remark 把 <center> 这类"块级 html"解析进 paragraph 的 children
@@ -344,7 +388,8 @@ const htmlBlockRemarkTransform: RemarkPluginRaw<never[]> = () => (tree) => {
       if (child.children && Array.isArray(child.children)) {
         child.children = liftBlockHtmlOutOfParagraphs(child.children);
       }
-      const embed = standaloneEmbedHtml(child);
+      const embed =
+        standaloneEmbedHtml(child) ?? standalonePairedEmbedHtml(child);
       if (embed) {
         out.push({ ...embed, type: "htmlBlock" });
         continue;

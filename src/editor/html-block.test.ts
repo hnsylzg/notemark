@@ -78,6 +78,65 @@ describe("HTML block GapCursor guard", () => {
   });
 });
 
+describe("HTML block preview rendering", () => {
+  it("keeps legacy align attributes on rendered content", () => {
+    const html = schema.nodes.htmlBlock.create({
+      value: '<div align="center">图 0.1.1、云运算示意图</div>',
+    });
+    const doc = schema.node("doc", null, [html]);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView(host, {
+      state: EditorState.create({ schema, doc }),
+      nodeViews: { htmlBlock: createHtmlBlockNodeView },
+    });
+
+    try {
+      const rendered = view.dom.querySelector(
+        ".mt-html-block-preview > div"
+      );
+      expect(rendered?.getAttribute("align")).toBe("center");
+      expect(rendered?.textContent).toContain("图 0.1.1、云运算示意图");
+    } finally {
+      view.destroy();
+      host.remove();
+    }
+  });
+});
+
+describe("Standalone media blocks", () => {
+  it("lifts a standalone video/audio element into an editable HTML block", async () => {
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    document.body.appendChild(root);
+    const editor = createEditor(root);
+
+    try {
+      await editor.create();
+      setMarkdown(
+        editor,
+        '<video src="https://example.com/a.mp4" controls></video>\n\n<audio src="https://example.com/a.mp3" controls></audio>\n'
+      );
+      const view = editor.action((ctx) => ctx.get(editorViewCtx));
+
+      expect(view.state.doc.childCount).toBe(2);
+      expect(view.state.doc.child(0).type.name).toBe("htmlBlock");
+      expect(view.state.doc.child(0).attrs.value).toContain("</video>");
+      expect(view.state.doc.child(1).type.name).toBe("htmlBlock");
+      expect(view.state.doc.child(1).attrs.value).toContain("</audio>");
+      expect(root.querySelectorAll(".mt-html-block-preview video")).toHaveLength(
+        1
+      );
+      expect(root.querySelectorAll(".mt-html-block-preview audio")).toHaveLength(
+        1
+      );
+    } finally {
+      await editor.destroy();
+      root.remove();
+    }
+  });
+});
+
 describe("HTML block editing affordance", () => {
   it("opens source editing from the dedicated button", () => {
     const html = schema.nodes.htmlBlock.create({

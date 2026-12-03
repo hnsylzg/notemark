@@ -16,7 +16,6 @@ import {
   createEditor,
   installSurroundFocusGuard,
   getMarkdown,
-  docEqualsBaseline,
   setMarkdown,
   wysiwygSelectionToMarkdownOffsets,
   setCaretByMarkdownOffset,
@@ -27,8 +26,8 @@ import {
   posAtCoords,
   coordsAtPos,
   focusEditorStart,
-  mergeMarkdown,
   cleanMarkdownBr,
+  visualContent,
 } from "@/editor/index";
 import type { HeadingItem } from "@/editor/index";
 import { editorViewCtx, parserCtx, serializerCtx } from "@milkdown/kit/core";
@@ -173,13 +172,6 @@ const isDirty = ref(false);
  * 记录原文即可让源码模式所见与磁盘一致。
  */
 const rawContent = ref<string>(INITIAL_CONTENT);
-/**
- * 可视化模式中是否发生过用户编辑。
- * 为 false 时进入源码模式直接展示 rawContent（保留用户排版）；
- * 为 true 时编辑器文档已是新内容，只能用 getMarkdown 序列化结果展示。
- * 打开 / 保存 / 退出源码模式后重置。
- */
-const visualEdited = ref(false);
 /** 最近打开的文件列表（最近使用的排在最前，持久化在 store 中） */
 const recentFiles = ref<RecentFile[]>([]);
 /** 每个窗口独立保存恢复草稿，避免多窗口互相覆盖（定时器与写入串行化在 documentSession） */
@@ -689,12 +681,7 @@ function syncWindowTitle() {
 }
 
 /** 编辑器真实文档变更回调（事务级监听） */
-function onEditorChange(markdown: string, markSourceActive = false) {
-  if (!markSourceActive && !sourceMode.value) {
-    // 可视化模式下的真实用户编辑：之后进入源码只能展示序列化结果。
-    // 行内源码会话不算：它只是查看/编辑标记的中间态。
-    visualEdited.value = true;
-  }
+function onEditorChange(markdown: string) {
   // markdown 已剥离会话临时分隔符（见 createEditor），会话开着也照常比对；
   // 撤销回已保存内容时圆点立即消失，不必等会话关闭。
   session.setDirty(markdown !== savedContent.value);
@@ -769,7 +756,6 @@ function exitSourceMode() {
   const caretY = el && el.value.length > 0 ? measureTextareaCaretY(el, el.selectionStart) : null;
   // 用户编辑后的草稿成为新的原文基线（保留排版）。
   rawContent.value = sourceDraft.value;
-  visualEdited.value = false;
   setMarkdown(editor, sourceDraft.value);
   sourceMode.value = false;
   nextTick(() => {
@@ -929,18 +915,15 @@ function openSourceContextMenu(event: MouseEvent): void {
  * 源码模式填充草稿、保存都必须走这里。若直接用 getMarkdown（全量序列化），
  * 序列化强加的空行、被清掉的行尾空白、按内容重排的表格都会被写进文件，
  * 破坏用户未改动区域的排版。
+ *
+ * 是否编辑过由 visualContent 以 docEqualsBaseline 同步判定：既覆盖「打字后
+ * 200ms 防抖回调尚未执行就切源码」的情况，也不会被加载阶段的派生事务
+ * （如标题 id 同步）误判为用户编辑。用防抖回调置标志曾导致仅打开文档就
+ * 触发合并，把源码里未改动的缩进代码块重新序列化成围栏代码块。
  */
 function getVisualContent(): string {
   if (!editorInstance) return "";
-  // visualEdited 由 200ms 防抖的 markdownUpdated 回调置位（@milkdown/plugin-listener
-  // 内部 debounce），打字后立即切源码 / 打开文件后立即输入时可能尚未置位，会漏掉
-  // 刚输入的内容。docEqualsBaseline 是同步判据（当前文档是否偏离 rawContent 基线），
-  // 与 visualEdited 取或：任何时刻切换源码模式都能拿到最新编辑，不会丢字。
-  const edited = visualEdited.value || !docEqualsBaseline(editorInstance, rawContent.value);
-  if (edited) {
-    return mergeMarkdown(rawContent.value, getMarkdown(editorInstance));
-  }
-  return rawContent.value;
+  return visualContent(editorInstance, rawContent.value);
 }
 
 function getCurrentContent(): string {
@@ -1098,7 +1081,6 @@ const session = createDocumentSession(
     savedContent,
     isDirty,
     rawContent,
-    visualEdited,
     fileMissing,
   },
   {
@@ -2284,7 +2266,6 @@ onMounted(() => {
             isDirty.value = false;
             // 原文基线对齐初始内容（为空文档，无序列化差异问题）
             rawContent.value = INITIAL_CONTENT;
-            visualEdited.value = false;
             // 初始文档也可能含标题（示例内容/上次加载），补一次大纲收集
             refreshHeadings();
           }

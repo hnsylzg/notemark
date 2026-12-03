@@ -521,6 +521,19 @@ export function docEqualsBaseline(editor: Editor, markdown: string): boolean {
   });
 }
 
+/**
+ * 可视化编辑器当前应保存 / 展示的 Markdown。
+ *
+ * 是否编辑过只以 docEqualsBaseline 为准：它同步比较当前文档与 rawContent
+ * 基线，既覆盖「打字后 200ms 防抖回调尚未执行就切源码」的情况，也不会被
+ * 加载阶段的派生事务（如标题 id 同步）误判为用户编辑。未偏离基线时原样
+ * 返回原文，避免序列化把未改动的块（如缩进代码块）重写成围栏形式。
+ */
+export function visualContent(editor: Editor, raw: string): string {
+  if (docEqualsBaseline(editor, raw)) return raw;
+  return mergeMarkdown(raw, getMarkdown(editor));
+}
+
 // ==================== WYSIWYG ⇄ 源码 光标块级锚点映射 ====================
 // 原理：Markdown 与解析后的文档存在语法损耗（**加粗**、![](图)、列表符号等），
 // 逐字符精确映射不可行。但「叶子块」（段落/标题/代码块/表格单元格等不含子块的

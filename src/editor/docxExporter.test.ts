@@ -891,6 +891,45 @@ describe("Word Pandoc semantic styles", () => {
   });
 });
 
+describe("Word block HTML alignment", () => {
+  it("maps legacy align attributes to paragraph alignment", async () => {
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        text: { group: "inline" },
+        paragraph: {
+          group: "block",
+          content: "inline*",
+          toDOM: () => ["p", 0],
+        },
+        htmlBlock: {
+          group: "block",
+          atom: true,
+          attrs: { value: { default: "" } },
+          toDOM: () => ["div"],
+        },
+      },
+    });
+    const doc = schema.node("doc", null, [
+      schema.node("paragraph", null, schema.text("正文")),
+      schema.node("htmlBlock", {
+        value: '<div align="center">图 0.1.1、云运算示意图</div>',
+      }),
+      schema.node("htmlBlock", {
+        value: '<p align="right">右对齐说明</p>',
+      }),
+    ]);
+    const bytes = await buildDocx({ doc, viewDom: null });
+    const zip = await JSZip.loadAsync(bytes);
+    const documentXml = await zip.file("word/document.xml")!.async("string");
+
+    expect(documentXml).toContain("图 0.1.1、云运算示意图");
+    expect(documentXml).toContain('<w:jc w:val="center"/>');
+    expect(documentXml).toContain("右对齐说明");
+    expect(documentXml).toContain('<w:jc w:val="right"/>');
+  });
+});
+
 describe("Word Mermaid diagrams", () => {
   it("renders a mermaid fenced code block as an image", async () => {
     const schema = new Schema({

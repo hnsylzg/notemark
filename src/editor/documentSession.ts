@@ -51,8 +51,6 @@ export interface DocumentSessionState {
   isDirty: Cell<boolean>;
   /** 最近一次加载 / 保存 / 退出源码模式时的 Markdown 原文（源码模式的基线） */
   rawContent: Cell<string>;
-  /** 可视化模式中是否发生过用户编辑 */
-  visualEdited: Cell<boolean>;
   /** 当前文件是否已被外部删除 / 移动走 */
   fileMissing: Cell<boolean>;
 }
@@ -327,7 +325,6 @@ export function createDocumentSession(
     setImageBaseDir(draft.path);
     deps.updateTitle(draft.name || "untitled");
     state.rawContent.value = draft.content;
-    state.visualEdited.value = false;
     setMarkdown(editor, draft.content);
     await deps.nextTick();
 
@@ -480,7 +477,6 @@ export function createDocumentSession(
     // 记录磁盘原文作为源码模式基线（保留用户的紧凑/宽松排版），
     // 避免序列化在标题后等处强制补空行。
     state.rawContent.value = content;
-    state.visualEdited.value = false;
     // 静默重载传 keepCaret，保留用户光标位置；
     // 打开文件等首次载入不传，由调用方决定光标（如 focusEditorStart）。
     setMarkdown(editor, content, { keepCaret: opts?.keepCaret });
@@ -490,7 +486,6 @@ export function createDocumentSession(
     // 若文件带 CRLF 换行等差异，与原文比较会产生误报。
     // 等渲染完成后（且 setMarkdown 已触发 markdownUpdated 后）再重置标记。
     await deps.nextTick();
-    state.visualEdited.value = false;
     if (deps.getEditor()) {
       state.savedContent.value = getMarkdown(editor);
       state.isDirty.value = false;
@@ -581,10 +576,8 @@ export function createDocumentSession(
     deps.updateTitle(fresh.name);
     // 新文档的原文基线为空，渲染完成后重建序列化基线。
     state.rawContent.value = "";
-    state.visualEdited.value = false;
     // 与打开文件一致：等渲染完成后用序列化结果作为脏检查基准
     await deps.nextTick();
-    state.visualEdited.value = false;
     if (deps.getEditor()) {
       state.savedContent.value = getMarkdown(editor);
       state.isDirty.value = false;
@@ -647,7 +640,6 @@ export function createDocumentSession(
       state.fileMissing.value = false; // 内容已落盘（可能写到了新的路径）
       // 保存的内容成为新的原文基线（源码模式下即用户草稿，排版原样保留）
       state.rawContent.value = content;
-      state.visualEdited.value = false;
       await clearRecoveryDraftState();
       // 保存已落盘：立刻刷新 mtime 基准并延长静默期，覆盖后续一连串 await
       // （扫目录 / 写最近文件 / 重新订阅）。否则这些操作耗时一旦超过 saveFile

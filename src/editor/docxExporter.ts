@@ -1658,6 +1658,26 @@ async function htmlBlockToParagraphs(
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const out: Paragraph[] = [];
 
+  // 旧式 align 属性（<div align="center"> / <p align="right"> / <td align="center">）
+  // 是浏览器默认的排版提示，Word 导出需同样映射到段落 w:jc，否则预览/PDF 已
+  // 居中、Word 里却左对齐。显式声明优先于祖先继承。
+  const elementAlign = (el: Element): HtmlAlign => {
+    // <table align> 控制表格自身定位，不是单元格文字对齐；不能映射到 w:jc。
+    if (el.tagName.toUpperCase() === "TABLE") return undefined;
+    switch ((el.getAttribute("align") ?? "").trim().toLowerCase()) {
+      case "center":
+        return AlignmentType.CENTER;
+      case "right":
+        return AlignmentType.RIGHT;
+      case "justify":
+        return AlignmentType.JUSTIFIED;
+      case "left":
+        return AlignmentType.LEFT;
+      default:
+        return undefined;
+    }
+  };
+
   const walk = async (parent: Node, align: HtmlAlign): Promise<void> => {
     let pending: InlineChild[] = [];
     const flush = () => {
@@ -1698,7 +1718,7 @@ async function htmlBlockToParagraphs(
       }
       if (HTML_BLOCK_TAGS.has(tag)) {
         flush();
-        await walk(el, align);
+        await walk(el, elementAlign(el) ?? align);
         flush();
         continue;
       }

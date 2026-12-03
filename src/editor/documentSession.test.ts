@@ -60,7 +60,6 @@ function createHarness(): Harness {
     savedContent: { value: "" },
     isDirty: { value: false },
     rawContent: { value: "" },
-    visualEdited: { value: false },
     fileMissing: { value: false },
   };
   const calls: string[] = [];

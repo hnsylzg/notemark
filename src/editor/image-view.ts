@@ -58,11 +58,19 @@ export function getImageBaseDir(): string {
   return imageBaseDir;
 }
 
-/** 重新解析文档中所有已渲染图片的 src（用各自保存的原始 src） */
+/**
+ * 重新解析文档中所有已渲染图片/媒体的 src（用各自保存的原始值）。
+ * data-md-src 对应 src；data-md-poster 对应 <video poster>。
+ */
 function refreshRenderedImages(): void {
-  const imgs = document.querySelectorAll<HTMLImageElement>("img[data-md-src]");
-  imgs.forEach((img) => {
-    img.src = resolveImageSrc(img.dataset.mdSrc ?? "");
+  const elements = document.querySelectorAll<HTMLElement>(
+    "img[data-md-src], video[data-md-src], audio[data-md-src], source[data-md-src], video[data-md-poster]"
+  );
+  elements.forEach((el) => {
+    const src = el.dataset.mdSrc;
+    if (src != null) el.setAttribute("src", resolveImageSrc(src));
+    const poster = el.dataset.mdPoster;
+    if (poster != null) el.setAttribute("poster", resolveImageSrc(poster));
   });
 }
 
