@@ -365,6 +365,15 @@ html[data-theme="dark"] {
   margin: 1em auto;
 }
 
+.milkdown p:has(> .mt-image-node.mt-image-block) {
+  text-align: center;
+}
+
+.milkdown .mt-html-block-preview > img {
+  display: block;
+  margin-inline: auto;
+}
+
 .milkdown kbd {
   display: inline-block;
   padding: 0.2em 0.4em;

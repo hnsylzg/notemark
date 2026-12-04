@@ -341,6 +341,15 @@
   box-shadow: var(--mt-shadow);
 }
 
+.milkdown p:has(> .mt-image-node.mt-image-block) {
+  text-align: center;
+}
+
+.milkdown .mt-html-block-preview > img {
+  display: block;
+  margin-inline: auto;
+}
+
 /* ═══════════════════════════════════════════════════════════════
  * 6. 列表（无序 / 有序）
  *    列表项由 list-item-block NodeView 渲染，原生 ::marker 已禁用，
