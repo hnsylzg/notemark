@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { getMermaidConfig, MERMAID_FONT_FAMILY } from "./mermaid-renderer";
+import {
+  getMermaidConfig,
+  MERMAID_FONT_FAMILY,
+  renderMermaidSvg,
+} from "./mermaid-renderer";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -31,7 +35,18 @@ describe("Mermaid theme boundary", () => {
       layout: "dagre",
       fontFamily: MERMAID_FONT_FAMILY,
       htmlLabels: false,
+      suppressErrorRendering: true,
       flowchart: { look: "classic" },
     });
+  });
+
+  it("leaves no temporary DOM behind when a render fails", async () => {
+    // mermaid 默认会在 body 里留下临时容器 + 错误 SVG；预览用唯一 id
+    // 渲染，若不清理，编辑无效语法时每次按键都会累积一个残留节点。
+    document.body.replaceChildren();
+    await expect(
+      renderMermaidSvg("this is not a mermaid diagram !!", "err", 1)
+    ).rejects.toThrow();
+    expect(document.body.querySelectorAll("[id]")).toHaveLength(0);
   });
 });

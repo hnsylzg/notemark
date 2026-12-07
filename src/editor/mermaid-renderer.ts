@@ -36,6 +36,10 @@ export function getMermaidConfig(): Record<string, unknown> {
     fontFamily: MERMAID_FONT_FAMILY,
     // 用纯 SVG <text> 渲染标签，避免 foreignObject 导致 Word/PDF 文字裁切。
     htmlLabels: false,
+    // 语法错误时不生成 mermaid 内置错误图：它会先把临时容器和错误 SVG
+    // 留在 document.body，且错误路径不会清理。预览每次渲染都用新 id，
+    // 连续编辑无效语法会不断累积残留节点。错误提示由预览层自行展示。
+    suppressErrorRendering: true,
     flowchart: { look: "classic" },
   };
 }
