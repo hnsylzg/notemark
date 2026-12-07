@@ -238,7 +238,7 @@ html[data-theme="dark"] {
 .milkdown .editor .md-alert p,
 .milkdown .editor .mt-html-block-preview p,
 .milkdown .editor > p:first-child,
-.milkdown .editor p:has(> img.mt-image-block) {
+.milkdown .editor p:has(> .mt-image-node.mt-image-block) {
   text-indent: 0;
 }
 
@@ -686,9 +686,11 @@ html[data-theme="dark"] {
   box-shadow: none;
 }
 
-.milkdown img.mt-image-block {
-  display: block;
-  margin: 1.5em auto;
+/* 独占段落的图片：图片标记加在 .mt-image-node 包裹层上（不是 img），
+   由段落 text-align 居中；上下留白沿用原 figure 间距。 */
+.milkdown .editor p:has(> .mt-image-node.mt-image-block) {
+  margin: 1.5em 0;
+  text-align: center;
 }
 
 .milkdown figure {

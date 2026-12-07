@@ -67,8 +67,12 @@ export const imageBlockPlugin = $prose(
               blockImageCache.set(block, marks);
             }
             for (const mark of marks) {
+              // block.descendants 的偏移相对「块内容起点」，而块的文档位置
+              // 还要加上块自身的开放标记（1）；漏掉这个 +1 会让装饰位置
+              // 落在两块交界处，ProseMirror 找不到对应节点，class 不生效。
+              const base = pos + 1;
               decos.push(
-                Decoration.node(pos + mark.from, pos + mark.to, {
+                Decoration.node(base + mark.from, base + mark.to, {
                   class: IMAGE_BLOCK_CLASS,
                 })
               );

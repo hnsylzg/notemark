@@ -360,11 +360,6 @@ html[data-theme="dark"] {
   box-shadow: none;
 }
 
-.milkdown img.mt-image-block {
-  display: block;
-  margin: 1em auto;
-}
-
 .milkdown p:has(> .mt-image-node.mt-image-block) {
   text-align: center;
 }
