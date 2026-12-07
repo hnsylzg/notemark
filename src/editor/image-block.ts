@@ -19,10 +19,39 @@
  */
 import { $prose } from "@milkdown/utils";
 import { Plugin } from "@milkdown/prose/state";
+import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 
 /** 打在「独占段落的图片」上的标记 class（主题据此写样式） */
 export const IMAGE_BLOCK_CLASS = "mt-image-block";
+
+/**
+ * 顶层块 → 块内「独占图片」偏移的缓存。
+ *
+ * decorations(state) 在每次视图更新时都会重算；大文档装载时标题 id 插件会
+ * 逐标题发起事务，若每次都全文档 descendants 扫描，耗时会到秒级
+ *（性能剖析里 40 秒长任务的第二大来源）。ProseMirror 文档节点不可变，
+ * 未变化的上层块在事务中复用同一实例，因此按节点实例缓存块内结果：
+ * 每次更新只需对变化的块重新扫描，其余块只是命中缓存。
+ */
+const blockImageCache = new WeakMap<
+  ProseMirrorNode,
+  ReadonlyArray<{ from: number; to: number }>
+>();
+
+function scanBlockForImages(block: ProseMirrorNode) {
+  const marks: Array<{ from: number; to: number }> = [];
+  block.descendants((node, pos) => {
+    if (node.type.name !== "image") return true;
+    // pos 是图片节点前的位置，resolve 后 parent 即所在的文本块（段落/标题）
+    const parent = block.resolve(pos).parent;
+    const alone =
+      parent.childCount === 1 && parent.firstChild?.type.name === "image";
+    if (alone) marks.push({ from: pos, to: pos + node.nodeSize });
+    return false; // image 是叶子节点，无需下钻
+  });
+  return marks;
+}
 
 export const imageBlockPlugin = $prose(
   () =>
@@ -30,20 +59,21 @@ export const imageBlockPlugin = $prose(
       props: {
         decorations(state) {
           const decos: Decoration[] = [];
-          state.doc.descendants((node, pos) => {
-            if (node.type.name !== "image") return true;
-            // pos 是图片节点前的位置，resolve 后 parent 即所在的文本块（段落/标题）
-            const parent = state.doc.resolve(pos).parent;
-            const alone =
-              parent.childCount === 1 && parent.firstChild?.type.name === "image";
-            if (alone) {
+          let pos = 0;
+          state.doc.forEach((block) => {
+            let marks = blockImageCache.get(block);
+            if (!marks) {
+              marks = scanBlockForImages(block);
+              blockImageCache.set(block, marks);
+            }
+            for (const mark of marks) {
               decos.push(
-                Decoration.node(pos, pos + node.nodeSize, {
+                Decoration.node(pos + mark.from, pos + mark.to, {
                   class: IMAGE_BLOCK_CLASS,
                 })
               );
             }
-            return false; // image 是叶子节点，无需下钻
+            pos += block.nodeSize;
           });
           return DecorationSet.create(state.doc, decos);
         },

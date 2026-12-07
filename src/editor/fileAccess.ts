@@ -40,6 +40,23 @@ export async function writeTextFileAtomic(
   await invoke("atomic_write_text", { path, content });
 }
 
+/**
+ * Read a file's raw bytes through the backend's binary IPC response.
+ *
+ * The fs plugin's readFile transfers bytes as a JSON number array: every byte
+ * is serialized as text ("123,") and parsed element by element, so multi-MB
+ * files become several times larger on the wire and slow to open. The backend
+ * command returns raw bytes, which Tauri resolves to an ArrayBuffer.
+ */
+export async function readFileBytes(path: string): Promise<Uint8Array> {
+  if (!("__TAURI_INTERNALS__" in window)) {
+    throw new Error("读取文件仅在 NoteMark 桌面端可用。");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const buffer = await invoke<ArrayBuffer>("read_file_bytes", { path });
+  return new Uint8Array(buffer);
+}
+
 /** Atomically write binary or export data. */
 export async function writeBytesAtomic(
   path: string,

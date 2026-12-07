@@ -75,7 +75,12 @@ export function cleanMarkdownBr(md: string): string {
  * 从而保留用户手工对齐的表格排版，不被 remark 按内容重新对齐。
  */
 function tableKey(line: string): string {
-  return line.replace(/\s+/g, "").replace(/-+/g, "-");
+  return line
+    // 与 serPlainKey 同理：序列化把正文 `$` 转义成 `\$`，比较时还原，
+    // 避免未编辑的表格因转义差异被判定为“变了”而整体重写
+    .replace(/\\\$/g, "$")
+    .replace(/\s+/g, "")
+    .replace(/-+/g, "-");
 }
 
 /** 序列化行自带行尾空白时的哨兵后缀（内容中不可能出现，用于阻断误匹配） */
@@ -100,7 +105,12 @@ function rawPlainKey(line: string): string {
 function serPlainKey(line: string): string {
   if (line.trim() === "") return "";
   const trimmed = line.replace(/\s+$/, "");
-  return /\s+$/.test(line) ? trimmed + TRAILING_WS_GUARD : trimmed;
+  // 序列化器会把正文文本里的 `$` 转义成 `\$`（remark-math 的 unsafe 规则，
+  // 防止写回后又被重新解析成公式）。比较时还原——否则用户没改过的含 `$`
+  // 行（如 shell 提示符说明）会在保存时被整体改写成 `\$`；Typora 不做这种
+  // 回写。仅影响比较键，真正被修改的行仍以序列化结果为准。
+  const normalized = trimmed.replace(/\\\$/g, "$");
+  return /\s+$/.test(line) ? normalized + TRAILING_WS_GUARD : normalized;
 }
 
 /**
@@ -345,7 +355,13 @@ function parseTableRow(line: string): {
 
 /** 单元格内容键：忽略所有空白，用于判断单元格内容是否变化 */
 function cellKey(cell: string): string {
-  return cell.replace(/\s+/g, "");
+  return (
+    cell
+      // 与 tableKey / serPlainKey 同理：序列化侧把正文 `$` 转义成 `\$`，
+      // 比较时还原，避免只差转义的单元格被判定为“编辑过”而重写
+      .replace(/\\\$/g, "$")
+      .replace(/\s+/g, "")
+  );
 }
 
 /** 分隔行单元格（`---` / `:---:` 等，可含对齐冒号） */
@@ -473,6 +489,54 @@ function mergeTableBlock(rawBlock: string[], serBlock: string[]): string[] {
 }
 
 /**
+ * 还原后是否会在同一行形成 `$...$` 单行配对（与 remark-math 单美元规则近似：
+ * 开 $ 后不能是空白，闭 $ 前不能是空白）。若会形成，下次打开该行会被解析
+ * 成公式，此时必须保留转义。
+ */
+function formsInlineMathPair(prose: string): boolean {
+  return /(^|[^\\$])\$(?![\s$])[^$\n]*?(?<!\s)\$(?!\$)/.test(prose);
+}
+
+/**
+ * 在「非行内代码」片段上执行映射：反引号包住的片段原样保留
+ * （其中的 `\$` 是字面内容，不属于序列化转义）。
+ */
+function mapProseSegments(
+  line: string,
+  fn: (segment: string) => string
+): string {
+  return line
+    .split(/(`+[^`]*`+)/)
+    .map((segment) => (segment.startsWith("`") ? segment : fn(segment)))
+    .join("");
+}
+
+/**
+ * 合并输出阶段的 `$` 还原：序列化器会把正文文本里的 `$` 转义成 `\$`
+ * （remark-math 的 unsafe 规则，防止写回后被重新解析成公式）。
+ * Typora 保存时不做这层转义——即使编辑过的行也保持 `$`。这里在输出阶段
+ * 还原，同时保留两个安全边界：
+ * - 代码块与行内代码中的 `\$` 是字面内容，永不还原；
+ * - 还原后若会在同一行形成 `$...$` 配对（重新打开会被解析成公式），
+ *   该片段保留转义。
+ */
+function restoreDollarEscapesOutsideFences(lines: string[]): string[] {
+  let inFence = false;
+  return lines.map((line) => {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence || !line.includes("\\$")) return line;
+    return mapProseSegments(line, (segment) => {
+      if (!segment.includes("\\$")) return segment;
+      const restored = segment.replace(/\\\$/g, "$");
+      return formsInlineMathPair(restored) ? segment : restored;
+    });
+  });
+}
+
+/**
  * 把序列化结果合并回磁盘原文，实现「最小化修改保存」。
  * 以原文为基底：未变化的行原样保留（符号/空行/缩进/排版一字不动），
  * 只有序列化中发生变化的行替换原文对应行。行尾符跟随原文（CRLF 保持 CRLF）。
@@ -559,11 +623,11 @@ export function mergeMarkdown(raw: string, serialized: string): string {
           lastExpandedLine(rCollapsed.slice(0, prefix), allBlocks),
           firstExpandedLine(rCollapsed.slice(rCollapsed.length - suffix), allBlocks)
         ).map((item) => item.text);
-  const merged = [
+  const merged = restoreDollarEscapesOutsideFences([
     ...expandTables(rCollapsed.slice(0, prefix), allBlocks),
     ...mergedMid,
     ...expandTables(rCollapsed.slice(rCollapsed.length - suffix), allBlocks),
-  ];
+  ]);
   let out = merged.join(eol);
   // 保持原文的结尾换行形态（原文以换行结尾则补回，反之去掉）
   const rawEndsEol = /(?:\r?\n)$/.test(raw);

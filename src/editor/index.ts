@@ -18,11 +18,6 @@ import { rootAttrsCtx } from "@milkdown/kit/core";
 // 默认 languages 为空数组，导致语言选择器搜不到任何语言、也无法确定，
 // 因此必须注入 @codemirror/language-data 提供的常见语言列表。
 import { codeBlockConfig } from "@milkdown/kit/component/code-block";
-// listItemBlockConfig：列表项 NodeView（list-item-block）的配置 slice。
-// renderLabel 决定列表项"图标区"渲染什么：普通无序列表用圆点 SVG、
-// 有序列表用数字文本、任务列表用勾选/未勾选 SVG 方块（list-item.ts）。
-import { listItemBlockConfig } from "@milkdown/kit/component/list-item-block";
-import { renderListItemLabel } from "./list-item";
 import { languages } from "@codemirror/language-data";
 // CM6 语法高亮：
 // 关键①：@milkdown/components/code-block 默认不启用 syntaxHighlighting，
@@ -1762,11 +1757,6 @@ export function createEditor(
           `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
         expandIcon:
           `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
-      });
-      // 列表项 NodeView 配置：任务列表渲染为 SVG 复选框（点击切换由组件内置）
-      ctx.set(listItemBlockConfig.key, {
-        ...ctx.get(listItemBlockConfig.key),
-        renderLabel: renderListItemLabel,
       });
     })
     // 注册所有插件（commonmark/gfm/history/math/code-block）

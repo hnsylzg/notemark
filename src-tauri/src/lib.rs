@@ -569,6 +569,22 @@ fn atomic_write_file(app: tauri::AppHandle, path: String, data: Vec<u8>) -> Resu
   write_file_atomically(&target, &data)
 }
 
+/// 读取文件原始字节（二进制 IPC 响应）。
+///
+/// fs 插件的 readFile 把字节以 JSON 数字数组传输：每个字节被展开成
+/// “123,” 这样的文本，几 MB 的文件会膨胀数倍并逐项解析，是打开大文件
+/// 的主要开销。这里直接返回原始字节，前端拿到 ArrayBuffer 后交给
+/// TextDecoder 解码（仍保留 GBK 回退），传输与解析都接近零开销。
+#[tauri::command]
+fn read_file_bytes(app: tauri::AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+  let target = std::path::Path::new(&path);
+  if !is_path_allowed(&app, target) {
+    return Err("读取路径不在当前文档授权范围内".to_string());
+  }
+  let bytes = std::fs::read(target).map_err(|e| e.to_string())?;
+  Ok(tauri::ipc::Response::new(bytes))
+}
+
 fn write_file_atomically(target: &std::path::Path, content: &[u8]) -> Result<(), String> {
   let parent = target
     .parent()
@@ -1052,6 +1068,7 @@ pub fn run() {
       grant_root_access,
       atomic_write_text,
       atomic_write_file,
+      read_file_bytes,
       persistence::state_get,
       persistence::state_set,
       persistence::state_delete,

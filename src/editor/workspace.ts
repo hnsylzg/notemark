@@ -21,6 +21,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   grantPathAccess,
+  readFileBytes,
   revealAuthorizedPath,
   writeBytesAtomic,
 } from "./fileAccess";
@@ -127,14 +128,14 @@ export async function listWorkspace(
  * 若出现替换字符则回退用 GBK 解码。
  */
 export async function readMarkdownFile(path: string): Promise<string> {
-  const { readFile, readTextFile } = await import("@tauri-apps/plugin-fs");
   try {
     await grantPathAccess(path);
-    const bytes = await readFile(path);
-    return decodeTextBytes(bytes);
+    // 二进制 IPC 读取：大文件比 fs 插件的 JSON 数字数组快一个量级
+    return decodeTextBytes(await readFileBytes(path));
   } catch (err) {
-    // readFile 不可用时回退到 readTextFile（权限更早就已具备）
+    // 后端命令不可用时回退到插件的 readTextFile（权限更早就已具备）
     console.warn("[NoteMark] readFile unavailable, fallback to readTextFile:", err);
+    const { readTextFile } = await import("@tauri-apps/plugin-fs");
     return readTextFile(path);
   }
 }

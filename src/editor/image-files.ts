@@ -26,7 +26,7 @@ import { editorViewCtx } from "@milkdown/kit/core";
 import type { EditorView } from "@milkdown/prose/view";
 import { TextSelection } from "@milkdown/prose/state";
 import { getImageBaseDir } from "./image-view";
-import { writeBytesAtomic } from "./fileAccess";
+import { readFileBytes, writeBytesAtomic } from "./fileAccess";
 
 /** 图片存放的子目录名（相对当前文档所在目录） */
 const ASSETS_DIR = "assets";
@@ -169,8 +169,8 @@ async function saveImageFromPath(
   baseDir: string
 ): Promise<string | null> {
   try {
-    const { readFile } = await import("@tauri-apps/plugin-fs");
-    const bytes = await readFile(path);
+    // 二进制 IPC 读取：大图不经过 JSON 数字数组，避免复制图片时的明显停顿
+    const bytes = await readFileBytes(path);
     const name = path.split(/[\\/]/).pop() ?? `image-${stamp()}.png`;
     return await writeImageToAssets(bytes, name, baseDir);
   } catch (err) {

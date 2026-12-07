@@ -34,6 +34,7 @@ import {
   mathInlineSchema,
   mathInlineInputRule,
   remarkMathPlugin,
+  remarkInlineMathGuard,
 } from "./math-schema";
 import {
   mathBlockPlugins,
@@ -213,6 +214,9 @@ export function getEditorPlugins(): MilkdownPlugin[] {
     // MathJax 是唯一公式引擎：本项目的 schema 负责解析/序列化数据，
     // NodeView 异步用 MathJax SVG 渲染，避免任何第三方 KaTeX 默认渲染。
     ...remarkMathPlugin,
+    // 必须排在 remarkMath 之后：在 mdast 阶段把非 Typora 形态的 $...$
+    //（跨行 / 两侧带空白）还原成文本
+    ...remarkInlineMathGuard,
     ...mathInlineSchema,
     mathInlineInputRule,
     mathInlineView,

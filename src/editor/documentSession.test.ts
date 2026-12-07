@@ -15,6 +15,7 @@ vi.mock("./index", () => ({
   setMarkdown: vi.fn(),
   getMarkdown: vi.fn(),
   focusEditorStart: vi.fn(),
+  getHeadings: vi.fn(() => []),
 }));
 
 vi.mock("./image-view", () => ({

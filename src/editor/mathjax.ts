@@ -138,7 +138,9 @@ export function loadMathJax(): Promise<MathJaxApi> {
       },
       options: {
         enableMenu: false,
-        enableAssistiveMml: false,
+        // enableAssistiveMml 是 MathJax 3 的选项，4.x 核心不识别；传了会让
+        // 启动链抛 OptionError（错误堆栈压在字体加载上）。无障碍 MathML
+        // 由 a11y/assistive-mml 扩展负责，本应用不需要，直接不传。
         enableExplorer: false,
         enableEnrichment: false,
         menuOptions: {
@@ -160,7 +162,7 @@ export function loadMathJax(): Promise<MathJaxApi> {
         : document.createElement("script");
     script.id = MATHJAX_SCRIPT_ID;
     script.addEventListener("load", () => {
-      void waitForMathJaxApi().then(resolve, reject);
+      void waitForMathJaxApi().then(resolve).catch(reject);
     });
     script.addEventListener("error", () => {
       reject(new Error("MathJax 组件加载失败"));

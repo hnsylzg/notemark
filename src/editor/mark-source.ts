@@ -1088,7 +1088,27 @@ function findPlainInlineMatch(
 function previewInlineDecorations(state: EditorState): DecorationSet {
   if (markSourceKey.getState(state)) return DecorationSet.empty;
   const decorations: Decoration[] = [];
-  state.doc.descendants((node, pos) => {
+  // 只扫描与选区相交的顶层块：装饰本来就只在「选区落进匹配范围」时才生效，
+  // 全文档扫描会让每次视图更新都跑一遍所有段落的语法匹配——大文档装载时
+  // 标题 id 插件逐标题发起事务，每次事务全量重扫，正则回溯把耗时放大到
+  // 数十秒（性能剖析里 40 秒长任务的主因）。选区跨块时覆盖首尾之间的块。
+  const doc = state.doc;
+  const { $from, $to } = state.selection;
+  // 选区两端可能落在顶层块之间的边界上（depth 0）：此时取相邻顶层块的起点/终点
+  const startTop = $from.depth > 0 ? $from.before(1) : $from.pos;
+  let endTop: number;
+  if ($to.depth > 0) {
+    endTop = $to.before(1);
+  } else {
+    const before = $to.nodeBefore;
+    endTop = $to.pos - (before?.nodeSize ?? 0);
+  }
+  const endBlock = doc.nodeAt(endTop);
+  const stop = Math.min(
+    doc.content.size,
+    endTop + (endBlock?.nodeSize ?? 0)
+  );
+  doc.nodesBetween(startTop, Math.max(stop, startTop), (node, pos) => {
     if (decorations.length > 0) return false;
     if (!node.isTextblock || node.content.size === 0) return true;
     if (node.type.spec.code) return true;

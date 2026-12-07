@@ -15,8 +15,7 @@
  */
 
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { readFile } from "@tauri-apps/plugin-fs";
-import { writeTextFileAtomic } from "./fileAccess";
+import { readFileBytes, writeTextFileAtomic } from "./fileAccess";
 import { decodeTextBytes } from "./textEncoding";
 
 /** 可被打开/另存的文本扩展名 */
@@ -49,7 +48,7 @@ export async function openFile(): Promise<OpenedFile | null> {
   // open() 在 multiple:false 时返回 string | null
   if (typeof selected !== "string") return null;
 
-  const content = decodeTextBytes(await readFile(selected));
+  const content = decodeTextBytes(await readFileBytes(selected));
   const name = selected.split(/[\\/]/).pop() || selected;
 
   return { path: selected, name, content };
