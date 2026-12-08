@@ -97,6 +97,32 @@ describe("multi-line inline math guard", () => {
     });
   });
 
+  it("splits adjacent inline formulas sharing a $$ boundary", async () => {
+    // `$a$$b$` 中间的 `$$` 在 Typora 中是「前一个闭合 + 后一个开启」，
+    // 应渲染成两个公式，而不是把 `$$` 吞进同一个公式。
+    await withDoc("前面 $a$$b$ 后面", (editor, view) => {
+      const values: string[] = [];
+      view.state.doc.descendants((node) => {
+        if (node.type.name === "math_inline") values.push(node.textContent);
+        return true;
+      });
+      expect(values).toEqual(["a", "b"]);
+      expect(getMarkdown(editor).trim()).toBe("前面 $a$$b$ 后面");
+    });
+  });
+
+  it("splits three adjacent inline formulas", async () => {
+    await withDoc("$a$$b$$c$", (editor, view) => {
+      const values: string[] = [];
+      view.state.doc.descendants((node) => {
+        if (node.type.name === "math_inline") values.push(node.textContent);
+        return true;
+      });
+      expect(values).toEqual(["a", "b", "c"]);
+      expect(getMarkdown(editor).trim()).toBe("$a$$b$$c$");
+    });
+  });
+
   it("keeps the reported login-example text literal through a round trip", async () => {
     // 用户报告：这段登录示例「进源码再回来」会变成公式
     const raw = [
