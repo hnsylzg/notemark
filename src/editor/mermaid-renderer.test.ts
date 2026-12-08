@@ -5,6 +5,9 @@ import {
   renderMermaidSvg,
 } from "./mermaid-renderer";
 
+/** First dynamic Mermaid import can exceed Vitest's 5s default after a clean build. */
+const MERMAID_COLD_RENDER_TIMEOUT_MS = 20_000;
+
 afterEach(() => {
   document.body.replaceChildren();
   delete document.documentElement.dataset.theme;
@@ -48,5 +51,5 @@ describe("Mermaid theme boundary", () => {
       renderMermaidSvg("this is not a mermaid diagram !!", "err", 1)
     ).rejects.toThrow();
     expect(document.body.querySelectorAll("[id]")).toHaveLength(0);
-  });
+  }, MERMAID_COLD_RENDER_TIMEOUT_MS);
 });
