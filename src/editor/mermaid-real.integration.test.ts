@@ -3,6 +3,9 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { describe, expect, it, vi } from "vitest";
 import { createEditor, setMarkdown } from "./index";
 
+/** Full-suite cold Mermaid transformation can exceed the default test timeout. */
+const MERMAID_COLD_INTEGRATION_TIMEOUT_MS = 30_000;
+
 class ImmediateObserver {
   private readonly callback: IntersectionObserverCallback;
 
@@ -77,5 +80,5 @@ describe("real Mermaid code block preview", () => {
       await editor.destroy();
       root.remove();
     }
-  }, 15000);
+  }, MERMAID_COLD_INTEGRATION_TIMEOUT_MS);
 });
