@@ -229,11 +229,34 @@
 }
 .milkdown
   .editor
+  blockquote
+  .content-dom
+  > * + blockquote:not(.md-alert) {
+  margin-block-start: var(--mt-quote-nested-intro-gap, 0.5em);
+}
+.milkdown
+  .editor
+  blockquote
+  .content-dom
+  > * + blockquote[data-quote-gap="true"]:not(.md-alert) {
+  margin-block-start: calc(
+    var(--mt-quote-nested-intro-gap, 0.5em) +
+      var(--mt-quote-paragraph-gap, 10px)
+  );
+}
+.milkdown
+  .editor
   blockquote:not(.md-alert)
   > .mt-html-block:first-child {
   margin-block-start: var(--mt-html-toolbar-height, 18px);
 }
-
+.milkdown
+  .editor
+  blockquote.md-alert
+  > .md-alert-content
+  > blockquote:not(.md-alert) {
+  margin-block-start: var(--mt-alert-nested-quote-gap, 0.5em);
+}
 /* Open Sans —— 对齐 Typora GitHub 主题字体。
    woff2 取自 Typora 安装目录，已复制到 public/fonts/。
    仅含拉丁字形，中文按 --mt-font-sans 回退到 PingFang SC / 微软雅黑。 */

@@ -16,6 +16,135 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("theme structural spacing", () => {
+  it("adds entry spacing only to quotes nested in alert content", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
+    );
+
+    for (const themeFile of [
+      "built-in",
+      "github.css",
+      "latex.css",
+      "rose.css",
+      "emerald.css",
+      "forest.css",
+    ]) {
+      const style = document.createElement("style");
+      style.textContent =
+        `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}` +
+        (themeFile === "built-in"
+          ? ""
+          : "\n" +
+            readFileSync(resolve(process.cwd(), themeFile), "utf8"));
+      document.head.appendChild(style);
+      const root = document.createElement("div");
+      root.className = "milkdown";
+      root.innerHTML =
+        '<div class="editor"><blockquote class="md-alert md-alert-note">' +
+        '<span class="md-alert-title">Note</span>' +
+        '<div class="md-alert-content"><blockquote><p>引用内容</p></blockquote></div>' +
+        "</blockquote></div>";
+      document.body.appendChild(root);
+
+      try {
+        const alert = root.querySelector<HTMLElement>(".md-alert")!;
+        const nested = alert.querySelector<HTMLElement>(
+          ".md-alert-content > blockquote"
+        )!;
+        const alertStyle = getComputedStyle(alert);
+        const nestedStyle = getComputedStyle(nested);
+        expect(
+          parseFloat(alertStyle.rowGap),
+          themeFile
+        ).toBeCloseTo(parseFloat(alertStyle.fontSize) * 0.15, 3);
+        expect(
+          parseFloat(nestedStyle.marginBlockStart),
+          themeFile
+        ).toBeCloseTo(parseFloat(nestedStyle.fontSize) * 0.5, 3);
+      } finally {
+        root.remove();
+        style.remove();
+      }
+    }
+  });
+
+  it("adds quote entry spacing through list content wrappers", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
+    );
+
+    for (const themeFile of [
+      "built-in",
+      "github.css",
+      "latex.css",
+      "rose.css",
+      "emerald.css",
+      "forest.css",
+    ]) {
+      const style = document.createElement("style");
+      style.textContent =
+        `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}` +
+        (themeFile === "built-in"
+          ? ""
+          : "\n" +
+            readFileSync(resolve(process.cwd(), themeFile), "utf8"));
+      document.head.appendChild(style);
+      const root = document.createElement("div");
+      root.className = "milkdown";
+      root.innerHTML =
+        '<div class="editor"><blockquote><ul>' +
+        '<div class="milkdown-list-item-block"><li class="list-item">' +
+        '<div class="children"><div class="content-dom">' +
+        "<p>列表项正文</p>" +
+        '<blockquote data-quote-gap="true"><p>内层引用</p></blockquote>' +
+        "</div></div></li></div></ul></blockquote></div>";
+      document.body.appendChild(root);
+
+      try {
+        const nested =
+          root.querySelector<HTMLElement>(".content-dom > blockquote")!;
+        const nestedStyle = getComputedStyle(nested);
+        expect(
+          parseFloat(nestedStyle.marginBlockStart),
+          themeFile
+        ).toBeCloseTo(parseFloat(nestedStyle.fontSize) * 0.5 + 10, 3);
+      } finally {
+        root.remove();
+        style.remove();
+      }
+    }
+  });
+
   it("keeps vertical padding equal across nested quote levels", () => {
     const style = document.createElement("style");
     style.textContent = [

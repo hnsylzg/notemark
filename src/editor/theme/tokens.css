@@ -110,6 +110,7 @@
   --mt-alert-line-height: var(--mt-line-height-base);
   --mt-alert-paragraph-gap-block: 4px;
   --mt-alert-paragraph-edge-gap: 0px;
+  --mt-alert-nested-quote-gap: 0.5em;
   --mt-alert-tip-fg: #1f883d;
   --mt-alert-tip-bg: #e8f4eb90;
   --mt-alert-tip-border: #1f883d;
