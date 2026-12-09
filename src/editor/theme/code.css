@@ -19,7 +19,7 @@
        └── .preview-panel        Mermaid 等预览面板 */
 :where(.milkdown .editor) .milkdown-code-block {
   position: relative; /* 作为语言选择浮层的定位基准 */
-  margin: 1em 0;
+  margin: var(--mt-block-gap, 1em) 0;
   border: none;
   border-radius: 6px;
   background: var(--mt-code-bg);

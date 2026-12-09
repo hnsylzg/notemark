@@ -1,6 +1,6 @@
 [package]
 name = "notemark"
-version = "0.4.7"
+version = "0.4.8"
 description = "A distraction-free, Typora-style WYSIWYG Markdown editor built on Milkdown + Tauri."
 authors = ["hnsylzg"]
 license = "MIT"

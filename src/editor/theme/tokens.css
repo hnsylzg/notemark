@@ -42,6 +42,8 @@
 
   --mt-font-size-base: 15px;
   --mt-line-height-base: 1.6;
+  --mt-block-gap: var(--mt-font-size-base);
+  --mt-html-toolbar-height: 18px;
   /* 列表项间距和同一列表项内的段落间距是不同语义。 */
   --mt-list-item-gap: 0.5em;
   --mt-list-paragraph-gap: 0.5em;
@@ -99,9 +101,10 @@
 
   /* ============ 引用嵌套 ============ */
   --mt-quote-nested-padding-block: 0.375rem;
-  --mt-quote-deep-padding-block: 0.25rem;
   --mt-quote-nested-intro-gap: 0.5em;
+  --mt-quote-paragraph-gap: 10px;
   --mt-quote-heading-gap: 0.375em;
+  --mt-quote-block-edge-gap: 0;
 
   /* ============ Alert 引用块（> [!NOTE] 等，各类型原配色：fg 图标/标题，bg 底色，border 左竖线） ============ */
   --mt-alert-line-height: var(--mt-line-height-base);

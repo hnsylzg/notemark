@@ -206,6 +206,34 @@
  * 圆角、间距等），不再于 index.css 用未分层规则预锁。
  * ============================================================ */
 
+/* 引用内段落与首尾边界属于结构规则：普通声明保持未分层，
+   既能压过主题的通用 p 规则，也允许主题用同等优先级显式覆盖。 */
+.milkdown .editor blockquote:not(.md-alert) > p {
+  margin-block: 4px;
+  margin-inline: 0;
+}
+.milkdown .editor blockquote:not(.md-alert) > p + p {
+  margin-block-start: var(--mt-quote-paragraph-gap, 10px);
+}
+.milkdown
+  .editor
+  blockquote:not(.md-alert)
+  > :first-child {
+  margin-block-start: var(--mt-quote-block-edge-gap, 0);
+}
+.milkdown
+  .editor
+  blockquote:not(.md-alert)
+  > :last-child {
+  margin-block-end: var(--mt-quote-block-edge-gap, 0);
+}
+.milkdown
+  .editor
+  blockquote:not(.md-alert)
+  > .mt-html-block:first-child {
+  margin-block-start: var(--mt-html-toolbar-height, 18px);
+}
+
 /* Open Sans —— 对齐 Typora GitHub 主题字体。
    woff2 取自 Typora 安装目录，已复制到 public/fonts/。
    仅含拉丁字形，中文按 --mt-font-sans 回退到 PingFang SC / 微软雅黑。 */

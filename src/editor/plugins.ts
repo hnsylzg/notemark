@@ -80,6 +80,10 @@ import { imagePastePlugin } from "./image-paste";
 import { imageDropPlugin } from "./image-drop";
 import { imageBlockPlugin } from "./image-block";
 import { blockquoteBackspacePlugin } from "./blockquote-backspace";
+import {
+  blockquoteGapRemark,
+  blockquoteGapSchema,
+} from "./blockquote-gap";
 import { historyNoScrollPlugin } from "./history-no-scroll";
 import { tableSelectAllPlugin } from "./table-commands";
 import "@milkdown/prose/gapcursor/style/gapcursor.css";
@@ -194,7 +198,9 @@ export function getEditorPlugins(): MilkdownPlugin[] {
     // 代码块在文末时，鼠标点其下方空白自动补空段落并进入（对齐原子块的点出来行为）
     codeBlockExitClickPlugin,
     ...emptyParagraphPlugins,
+    ...blockquoteGapRemark,
     ...commonmarkPlugins,
+    ...blockquoteGapSchema,
     ...linkExclusiveSchema,
     // 行内代码改为包含型（点尾部能继续输入），须在 commonmark 之后注册以覆盖
     ...inlineCodeInclusiveSchema,

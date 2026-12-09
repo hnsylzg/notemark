@@ -16,28 +16,479 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("theme structural spacing", () => {
-  it("keeps nested quote bars equally spaced while preserving vertical compaction", () => {
-    const base = readFileSync(
-      resolve(process.cwd(), "src/editor/theme/base.css"),
-      "utf8"
-    );
-    const tokens = readFileSync(
-      resolve(process.cwd(), "src/editor/theme/tokens.css"),
+  it("keeps vertical padding equal across nested quote levels", () => {
+    const style = document.createElement("style");
+    style.textContent = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    root.innerHTML =
+      '<div class="editor"><blockquote><p>一级</p>' +
+      "<blockquote><p>二级</p><blockquote><p>三级</p></blockquote>" +
+      "</blockquote></blockquote></div>";
+    document.body.appendChild(root);
+
+    try {
+      const quotes = Array.from(
+        root.querySelectorAll<HTMLElement>(".editor blockquote")
+      );
+      expect(quotes).toHaveLength(3);
+      expect(getComputedStyle(quotes[1]!).paddingBlockStart).toBe("6px");
+      expect(getComputedStyle(quotes[1]!).paddingBlockEnd).toBe("6px");
+      expect(getComputedStyle(quotes[2]!).paddingBlockStart).toBe("6px");
+      expect(getComputedStyle(quotes[2]!).paddingBlockEnd).toBe("6px");
+    } finally {
+      root.remove();
+      style.remove();
+    }
+  });
+
+  it("uses the quote paragraph gap between adjacent quote paragraphs", async () => {
+    const style = document.createElement("style");
+    style.textContent = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    document.body.appendChild(root);
+    const editor = createEditor(root);
+
+    try {
+      await editor.create();
+      setMarkdown(editor, "> 第一段\n>\n> 第二段");
+      const paragraphs = Array.from(
+        root.querySelectorAll<HTMLElement>(".editor blockquote > p")
+      );
+      expect(paragraphs).toHaveLength(2);
+      expect(getComputedStyle(paragraphs[1]!).marginBlockStart).toBe("10px");
+    } finally {
+      await editor.destroy();
+      root.remove();
+      style.remove();
+    }
+  });
+
+  it("removes quote heading edge margins across bundled themes", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
       "utf8"
     );
 
-    expect(base).toMatch(
-      /\.milkdown \.editor blockquote blockquote:not\(\.md-alert\)\s*\{[\s\S]*?margin-block:\s*0;[\s\S]*?padding-block:\s*var\(--mt-quote-nested-padding-block[\s\S]*?\}/
+    for (const themeFile of [
+      "built-in",
+      "github.css",
+      "latex.css",
+      "rose.css",
+      "emerald.css",
+      "forest.css",
+    ]) {
+      const style = document.createElement("style");
+      style.textContent =
+        `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}` +
+        (themeFile === "built-in"
+          ? ""
+          : "\n" +
+            readFileSync(resolve(process.cwd(), themeFile), "utf8"));
+      document.head.appendChild(style);
+      const root = document.createElement("div");
+      root.className = "milkdown";
+      root.innerHTML =
+        '<div class="editor"><blockquote><h2>顶部标题</h2>' +
+        "<p>引用正文</p><h2>尾部标题</h2></blockquote></div>";
+      document.body.appendChild(root);
+
+      try {
+        const headings = Array.from(
+          root.querySelectorAll<HTMLElement>(".editor blockquote > h2")
+        );
+        expect(headings).toHaveLength(2);
+        expect(getComputedStyle(headings[0]!).marginBlockStart).toBe("0px");
+        expect(getComputedStyle(headings[1]!).marginBlockEnd).toBe("0px");
+      } finally {
+        root.remove();
+        style.remove();
+      }
+    }
+  });
+
+  it("removes quote list edge margins across bundled themes", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
     );
-    expect(base).toMatch(
-      /\.milkdown \.editor blockquote blockquote blockquote:not\(\.md-alert\)\s*\{[\s\S]*?padding-block:\s*var\(--mt-quote-deep-padding-block[\s\S]*?\}/
+
+    for (const themeFile of [
+      "built-in",
+      "github.css",
+      "latex.css",
+      "rose.css",
+      "emerald.css",
+      "forest.css",
+    ]) {
+      const style = document.createElement("style");
+      style.textContent =
+        `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}` +
+        (themeFile === "built-in"
+          ? ""
+          : "\n" +
+            readFileSync(resolve(process.cwd(), themeFile), "utf8"));
+      document.head.appendChild(style);
+      const root = document.createElement("div");
+      root.className = "milkdown";
+      root.innerHTML =
+        '<div class="editor">' +
+        "<blockquote><ul><li>顶部列表</li></ul><p>后文</p></blockquote>" +
+        "<blockquote><p>前文</p><ul><li>尾部列表</li></ul></blockquote>" +
+        "</div>";
+      document.body.appendChild(root);
+
+      try {
+        const quotes = root.querySelectorAll<HTMLElement>(
+          ".editor > blockquote"
+        );
+        const topList = quotes[0]!.querySelector<HTMLElement>(":scope > ul")!;
+        const bottomList =
+          quotes[1]!.querySelector<HTMLElement>(":scope > ul")!;
+        expect(getComputedStyle(topList).marginBlockStart).toBe("0px");
+        expect(getComputedStyle(bottomList).marginBlockEnd).toBe("0px");
+      } finally {
+        root.remove();
+        style.remove();
+      }
+    }
+  });
+
+  it("removes edge margins from every direct quote block across themes", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
     );
-    expect(base).not.toContain("--mt-quote-nested-padding-inline");
-    expect(base).not.toContain("--mt-quote-deep-padding-inline");
-    expect(tokens).toContain("--mt-quote-nested-padding-block");
-    expect(tokens).toContain("--mt-quote-deep-padding-block");
-    expect(tokens).not.toContain("--mt-quote-nested-padding-inline");
-    expect(tokens).not.toContain("--mt-quote-deep-padding-inline");
+    const blocks = [
+      ["paragraph", '<p data-test-block>单段引用</p>'],
+      ["code", '<div class="milkdown-code-block" data-test-block></div>'],
+      [
+        "math",
+        '<div class="milkdown-math-block" data-type="math_block" data-test-block></div>',
+      ],
+      [
+        "table",
+        '<table data-test-block><tbody><tr><td><p>x</p></td></tr></tbody></table>',
+      ],
+      ["hr", '<hr data-test-block>'],
+      [
+        "html",
+        '<div class="mt-html-block" data-type="htmlblock" data-test-block>' +
+          '<div class="mt-html-block-preview"><p>x</p></div></div>',
+      ],
+      [
+        "toc",
+        '<div class="mt-toc" data-type="toc" data-test-block>' +
+          '<ul class="mt-toc-list"><li class="mt-toc-item mt-toc-level-1">' +
+          '<a href="#x">x</a></li></ul></div>',
+      ],
+      [
+        "link-reference",
+        '<div class="mt-link-reference-definition" data-test-block></div>',
+      ],
+      [
+        "footnote",
+        '<dl data-type="footnote_definition" data-test-block>' +
+          "<dt>1</dt><dd><p>x</p></dd></dl>",
+      ],
+      [
+        "nested-quote",
+        '<blockquote data-test-block><p>x</p></blockquote>',
+      ],
+    ];
+
+    for (const themeFile of [
+      "built-in",
+      "github.css",
+      "latex.css",
+      "rose.css",
+      "emerald.css",
+      "forest.css",
+    ]) {
+      const style = document.createElement("style");
+      style.textContent =
+        `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}` +
+        (themeFile === "built-in"
+          ? ""
+          : "\n" +
+            readFileSync(resolve(process.cwd(), themeFile), "utf8"));
+      document.head.appendChild(style);
+
+      try {
+        for (const [name, block] of blocks) {
+          const root = document.createElement("div");
+          root.className = "milkdown";
+          root.innerHTML =
+            `<div class="editor"><blockquote>${block}<p>后文</p></blockquote>` +
+            `<blockquote><p>前文</p>${block}</blockquote></div>`;
+          document.body.appendChild(root);
+
+          try {
+            const targets =
+              root.querySelectorAll<HTMLElement>("[data-test-block]");
+            expect(
+              getComputedStyle(targets[0]!).marginBlockStart,
+              `${themeFile}: ${name} top`
+            ).toBe(name === "html" ? "18px" : "0px");
+            expect(
+              getComputedStyle(targets[1]!).marginBlockEnd,
+              `${themeFile}: ${name} bottom`
+            ).toBe("0px");
+          } finally {
+            root.remove();
+          }
+        }
+      } finally {
+        style.remove();
+      }
+    }
+  });
+
+  it("lets themes override quote edge spacing without important", () => {
+    const baseCss = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    const structuralCss = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
+    );
+    const baseStyle = document.createElement("style");
+    baseStyle.textContent = `@layer mt-theme {\n${baseCss}\n}\n${structuralCss}`;
+    const themeStyle = document.createElement("style");
+    themeStyle.textContent = [
+      ".milkdown .editor blockquote:not(.md-alert) > :first-child {",
+      "  margin-block-start: 0.5em;",
+      "}",
+      ".milkdown .editor blockquote:not(.md-alert) > :last-child {",
+      "  margin-block-end: 0.5em;",
+      "}",
+    ].join("\n");
+    document.head.append(baseStyle, themeStyle);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    root.innerHTML =
+      '<div class="editor"><blockquote><p>单段引用</p></blockquote></div>';
+    document.body.appendChild(root);
+
+    try {
+      const paragraph =
+        root.querySelector<HTMLElement>(".editor blockquote > p")!;
+      expect(getComputedStyle(paragraph).marginBlockStart).toBe("7.5px");
+      expect(getComputedStyle(paragraph).marginBlockEnd).toBe("7.5px");
+    } finally {
+      root.remove();
+      baseStyle.remove();
+      themeStyle.remove();
+    }
+  });
+
+  it("shares the standard block gap across standard block types", () => {
+    const style = document.createElement("style");
+    style.textContent = [
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/index.css"),
+        "utf8"
+      ),
+    ].join("\n");
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    root.innerHTML =
+      '<div class="editor">' +
+      "<hr><div class=\"milkdown-code-block\"></div>" +
+      '<div class="milkdown-math-block" data-type="math_block"></div>' +
+      "<table><tbody><tr><td><p>x</p></td></tr></tbody></table>" +
+      '<div class="mt-html-block" data-type="htmlblock"></div>' +
+      '<div class="mt-frontmatter" data-type="yaml"></div>' +
+      "</div>";
+    document.body.appendChild(root);
+
+    try {
+      const selectors = [
+        "hr",
+        ".milkdown-code-block",
+        ".milkdown-math-block",
+        "table",
+        ".mt-html-block",
+        ".mt-frontmatter",
+      ];
+      for (const selector of selectors) {
+        const element = root.querySelector<HTMLElement>(selector)!;
+        expect(
+          getComputedStyle(element).marginBlockEnd,
+          `${selector} bottom`
+        ).toBe("15px");
+      }
+      expect(
+        getComputedStyle(
+          root.querySelector<HTMLElement>(".mt-html-block")!
+        ).marginBlockStart
+      ).toBe("18px");
+      expect(
+        getComputedStyle(
+          root.querySelector<HTMLElement>(".mt-frontmatter")!
+        ).marginBlockStart
+      ).toBe("0px");
+    } finally {
+      root.remove();
+      style.remove();
+    }
+  });
+
+  it("keeps HTML toolbar clearance at the top of a quote", () => {
+    const style = document.createElement("style");
+    style.textContent = `@layer mt-theme {\n${[
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/tokens.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/base.css"),
+        "utf8"
+      ),
+      readFileSync(
+        resolve(process.cwd(), "src/editor/theme/code.css"),
+        "utf8"
+      ),
+    ].join("\n")}\n}\n${readFileSync(
+      resolve(process.cwd(), "src/editor/theme/index.css"),
+      "utf8"
+    )}`;
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    root.innerHTML =
+      '<div class="editor">' +
+      '<blockquote><div class="mt-html-block" data-type="htmlblock"></div>' +
+      "<p>后文</p></blockquote>" +
+      '<blockquote><p>前文</p>' +
+      '<div class="mt-html-block" data-type="htmlblock"></div></blockquote>' +
+      "</div>";
+    document.body.appendChild(root);
+
+    try {
+      const htmlBlocks = root.querySelectorAll<HTMLElement>(".mt-html-block");
+      expect(getComputedStyle(htmlBlocks[0]!).marginBlockStart).toBe("18px");
+      expect(getComputedStyle(htmlBlocks[1]!).marginBlockEnd).toBe("0px");
+    } finally {
+      root.remove();
+      style.remove();
+    }
+  });
+
+  it("adds 10px on top of the normal gap only after a blank quote line", async () => {
+    const css =
+      readFileSync(resolve(process.cwd(), "src/editor/theme/tokens.css"), "utf8") +
+      "\n" +
+      readFileSync(resolve(process.cwd(), "src/editor/theme/base.css"), "utf8");
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    document.body.appendChild(root);
+    const editor = createEditor(root);
+
+    try {
+      await editor.create();
+      setMarkdown(editor, "> 块引用\n>\n> > 嵌套引用");
+      const spaced = root.querySelector<HTMLElement>(
+        ".editor blockquote > blockquote"
+      );
+      expect(spaced).not.toBeNull();
+      expect(spaced!.dataset.quoteGap).toBe("true");
+      expect(getComputedStyle(spaced!).marginBlockStart).toBe("17.5px");
+
+      setMarkdown(editor, "> 块引用\n> > 紧邻嵌套");
+      const immediate = root.querySelector<HTMLElement>(
+        ".editor blockquote > blockquote"
+      );
+      expect(immediate).not.toBeNull();
+      expect(immediate!.dataset.quoteGap).toBeUndefined();
+      expect(getComputedStyle(immediate!).marginBlockStart).toBe("7.5px");
+    } finally {
+      await editor.destroy();
+      root.remove();
+      style.remove();
+    }
   });
 
   it("keeps application chrome typography independent from document themes", () => {
