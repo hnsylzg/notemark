@@ -16,6 +16,30 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("theme structural spacing", () => {
+  it("keeps nested quote bars equally spaced while preserving vertical compaction", () => {
+    const base = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/base.css"),
+      "utf8"
+    );
+    const tokens = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/tokens.css"),
+      "utf8"
+    );
+
+    expect(base).toMatch(
+      /\.milkdown \.editor blockquote blockquote:not\(\.md-alert\)\s*\{[\s\S]*?margin-block:\s*0;[\s\S]*?padding-block:\s*var\(--mt-quote-nested-padding-block[\s\S]*?\}/
+    );
+    expect(base).toMatch(
+      /\.milkdown \.editor blockquote blockquote blockquote:not\(\.md-alert\)\s*\{[\s\S]*?padding-block:\s*var\(--mt-quote-deep-padding-block[\s\S]*?\}/
+    );
+    expect(base).not.toContain("--mt-quote-nested-padding-inline");
+    expect(base).not.toContain("--mt-quote-deep-padding-inline");
+    expect(tokens).toContain("--mt-quote-nested-padding-block");
+    expect(tokens).toContain("--mt-quote-deep-padding-block");
+    expect(tokens).not.toContain("--mt-quote-nested-padding-inline");
+    expect(tokens).not.toContain("--mt-quote-deep-padding-inline");
+  });
+
   it("keeps application chrome typography independent from document themes", () => {
     const tokens = readFileSync(
       resolve(process.cwd(), "src/editor/theme/tokens.css"),
