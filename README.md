@@ -2,6 +2,8 @@
 
 NoteMark 是一个简洁的 Typora 风格 Markdown 编辑器，基于 Milkdown、Tauri v2 和 Vue 3。编辑区直接显示最终排版，同时保留标准 Markdown 源文件。
 
+![NoteMark 编辑器渲染 Markdown 的效果](docs/images/readme-sample.png)
+
 ## 特性
 
 - 支持 GFM、表格、任务列表、脚注、Front Matter、目录、提示块、公式和 Mermaid。
