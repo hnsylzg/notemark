@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createEditor, setMarkdown } from "./index";
+import { checkBoxCheckedIcon } from "./list-item";
 
 class StubObserver {
   observe(): void {}
@@ -16,6 +17,31 @@ if (!globals.IntersectionObserver) globals.IntersectionObserver = StubObserver;
 if (!globals.ResizeObserver) globals.ResizeObserver = StubObserver;
 
 describe("theme structural spacing", () => {
+  it("uses the document background for the checked task mark in light and dark modes", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(process.cwd(), "src/editor/theme/tokens.css"),
+      "utf8"
+    );
+    document.head.appendChild(style);
+    const root = document.createElement("div");
+    root.className = "milkdown";
+    const probe = document.createElement("span");
+    probe.style.color = "var(--mt-task-check-fg, #fff)";
+    root.innerHTML = checkBoxCheckedIcon;
+    root.appendChild(probe);
+    document.body.appendChild(root);
+
+    try {
+      expect(getComputedStyle(probe).color).toBe("rgb(255, 255, 255)");
+      root.dataset.theme = "dark";
+      expect(getComputedStyle(probe).color).toBe("rgb(30, 33, 39)");
+    } finally {
+      root.remove();
+      style.remove();
+    }
+  });
+
   it("adds entry spacing only to quotes nested in alert content", () => {
     const baseCss = [
       readFileSync(
